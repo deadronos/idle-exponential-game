@@ -1,6 +1,6 @@
-import { useEffect, useReducer } from 'react';
 import { useGame } from '../game/state';
 import { useDerived } from '../hooks/useDerived';
+import { useFrame } from '../hooks/useFrame';
 import type { BodyDef, TaskKey, SystemDef } from '../game/types';
 import { formatNumber } from '../utils/number';
 
@@ -34,18 +34,9 @@ const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
 export default function SystemMap({ selectedId, onSelect, onSalvage }: Props) {
   const { system, bodies, idle } = useDerived();
   const bodyStates = useGame((s) => s.bodies);
-
-  // 60fps re-render so transit dots animate smoothly from eta progress.
-  const [, force] = useReducer((x: number) => x + 1, 0);
-  useEffect(() => {
-    let raf = 0;
-    const loop = () => {
-      force();
-      raf = requestAnimationFrame(loop);
-    };
-    raf = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(raf);
-  }, []);
+  // Subscribe to the shared rAF heartbeat so transit dots animate smoothly
+  // without each component running its own animation frame.
+  useFrame((s) => s.n);
 
   return (
     <svg
