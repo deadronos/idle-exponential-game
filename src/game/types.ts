@@ -180,6 +180,7 @@ export interface Multipliers {
   fuelEfficiency: number;
   buildSpeed: number;
   hazardResist: number; // 0..0.8
+  probeCostDiscount: number; // 0..0.9
   global: number;
   shardMult: number;
   autoAssign: boolean;
