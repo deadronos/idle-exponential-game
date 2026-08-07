@@ -29,13 +29,19 @@ describe('game store', () => {
   });
 
   it('blocks launches without enough fuel', () => {
-    useGame.setState({ probes: 3 });
+    useGame.setState({ probes: 3, resources: { minerals: 0, volatiles: 0, data: 0 } });
     const target = system().bodies[0].id;
     useGame.getState().send(target, 'minerals', 1);
     const s = useGame.getState();
     expect(s.bodies[target].transits).toHaveLength(0);
     expect(s.bodies[target].working.minerals).toBe(0);
     expect(s.resources.volatiles).toBe(0);
+  });
+
+  it('starts with a probe and a seed fuel reserve', () => {
+    const s = useGame.getState();
+    expect(s.probes).toBe(1);
+    expect(s.resources.volatiles).toBe(150);
   });
 
   it('launches probes when fuel is available and charges travel costs', () => {

@@ -24,7 +24,7 @@ function makeSave(overrides: Partial<SaveShape> = {}): SaveShape {
     probes: 2,
     buildQueue: { count: 0, etaMs: 0 },
     bodies: {},
-    upgrades: {},
+    upgrades: {} as SaveShape['upgrades'],
     research: {},
     mutations: [],
     shards: 0,
@@ -93,7 +93,7 @@ describe('formulas', () => {
 
   it('folds upgrades, research, mutations, shards, and events into multipliers', () => {
     const save = makeSave({
-      upgrades: { probeChassis: true },
+      upgrades: { probeChassis: true } as SaveShape['upgrades'],
       research: { 'met.refined': true, 'auto.coordination': true },
       mutations: ['mineralOverdrive', 'cheapReplication'],
       shards: 4,

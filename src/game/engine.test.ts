@@ -7,9 +7,7 @@ import {
   currentRates,
 } from './engine';
 import { computeMultipliers, extractionRate, hazardFactor } from './formulas';
-import { SAVE_VERSION, type ResourceKey, type SaveShape, type SystemDef } from './types';
-
-const RESOURCES: ResourceKey[] = ['minerals', 'volatiles', 'data'];
+import { SAVE_VERSION, type SaveShape, type SystemDef } from './types';
 
 function makeSave(system: SystemDef, overrides: Partial<SaveShape> = {}): SaveShape {
   const bodies: SaveShape['bodies'] = {};
@@ -30,7 +28,7 @@ function makeSave(system: SystemDef, overrides: Partial<SaveShape> = {}): SaveSh
     probes: 0,
     buildQueue: { count: 0, etaMs: 0 },
     bodies,
-    upgrades: {},
+    upgrades: {} as SaveShape['upgrades'],
     research: {},
     mutations: [],
     shards: 0,

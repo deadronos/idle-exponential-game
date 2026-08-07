@@ -1,16 +1,25 @@
-// UpgradesPanel — one-shot upgrades list in the left rail.
-
-import { useShallow } from 'zustand/react/shallow';
-import { motion } from 'framer-motion';
-import { UPGRADES, UPGRADE_ORDER } from '../game/upgrades';
+import { UPGRADES, UPGRADE_ORDER } from '../game/content';
 import { useGame } from '../game/state';
 import { formatNumber } from '../utils/number';
-import type { SaveShape } from '../game/types';
 
-export function UpgradesPanel() {
-  const { resources, upgrades } = useGame(
-    useShallow((s: SaveShape) => ({ resources: s.resources, upgrades: s.upgrades })),
-  );
+function effectLabel(
+  effect: (typeof UPGRADES)[keyof typeof UPGRADES]['effect'],
+): string {
+  switch (effect.kind) {
+    case 'extractionMultiplier':
+      return `+${Math.round((effect.value - 1) * 100)}% ${effect.target} extraction`;
+    case 'travelSpeed':
+      return `+${Math.round((effect.value - 1) * 100)}% travel speed`;
+    case 'fuelEfficiency':
+      return `-${Math.round((1 - effect.value) * 100)}% fuel use`;
+    case 'buildSpeed':
+      return `+${Math.round((effect.value - 1) * 100)}% build speed`;
+  }
+}
+
+export default function UpgradesPanel() {
+  const upgrades = useGame((s) => s.upgrades);
+  const resources = useGame((s) => s.resources);
   const buyUpgrade = useGame((s) => s.buyUpgrade);
 
   return (
@@ -18,30 +27,36 @@ export function UpgradesPanel() {
       {UPGRADE_ORDER.map((id) => {
         const def = UPGRADES[id];
         const owned = !!upgrades[id];
-        const canAfford = resources.quanta >= def.cost;
+        const affordable = Object.entries(def.cost).every(
+          ([res, cost]) => (resources[res as keyof typeof resources] ?? 0) >= (cost ?? 0),
+        );
         return (
-          <motion.div
-            key={id}
-            whileHover={{ y: -1 }}
-            className={`rounded-md border p-2 text-xs transition ${
-              owned ? 'border-good/60 bg-good/5' : 'border-border bg-panel2'
-            }`}
-          >
+          <div key={id} className="rounded border border-border bg-bg/40 p-2">
             <div className="flex items-center justify-between gap-2">
-              <div className="font-semibold text-text">{def.name}</div>
-              <div className={`numeric text-[10px] ${owned ? 'text-good' : canAfford ? 'text-quanta' : 'text-bad'}`}>
-                {owned ? '✓ Owned' : formatNumber(def.cost)}
+              <div>
+                <div className="text-sm text-white">{def.name}</div>
+                <div className="text-[11px] text-muted">{effectLabel(def.effect)}</div>
               </div>
+              <button
+                className={`rounded border px-2 py-1 text-xs ${
+                  owned
+                    ? 'border-emerald-500/40 text-emerald-300'
+                    : affordable
+                      ? 'border-accent text-accent hover:bg-accent/10'
+                      : 'border-border text-muted'
+                }`}
+                disabled={owned || !affordable}
+                onClick={() => buyUpgrade(id)}
+              >
+                {owned
+                  ? 'Owned'
+                  : Object.entries(def.cost)
+                      .map(([res, cost]) => `${formatNumber(cost ?? 0)} ${res}`)
+                      .join(' · ')}
+              </button>
             </div>
-            <div className="mt-0.5 text-[10px] leading-snug text-muted">{def.description}</div>
-            <button
-              className="btn btn-primary mt-1 w-full"
-              disabled={owned || !canAfford}
-              onClick={() => buyUpgrade(id)}
-            >
-              {owned ? 'Installed' : 'Install'}
-            </button>
-          </motion.div>
+            <div className="mt-1 text-[11px] text-muted">{def.description}</div>
+          </div>
         );
       })}
     </div>

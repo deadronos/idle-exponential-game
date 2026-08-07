@@ -1,78 +1,122 @@
-// PrestigeModal — Singularity confirmation with math preview.
-
-import { useDerived } from '../hooks/useDerived';
+import { useEffect, useMemo, useState } from 'react';
+import { MUTATIONS, MUTATION_IDS } from '../game/content';
+import { DIASPORA_THRESHOLD } from '../game/formulas';
+import { mulberry32, pick } from '../game/rng';
 import { useGame } from '../game/state';
-import { formatMult, formatNumber } from '../utils/number';
-import { motion } from 'framer-motion';
+import { useDerived } from '../hooks/useDerived';
+import type { MutationId } from '../game/types';
+import { formatNumber } from '../utils/number';
 
 interface Props {
+  open: boolean;
   onClose: () => void;
 }
 
-export function PrestigeModal({ onClose }: Props) {
-  const prestige = useGame((s) => s.prestige);
-  const { prestige: preview } = useDerived();
-  const can = preview.newShards > 0;
+export default function PrestigeModal({ open, onClose }: Props) {
+  const seed = useGame((s) => s.seed);
+  const shards = useGame((s) => s.shards);
+  const lifetime = useGame((s) => s.lifetime);
+  const diaspora = useGame((s) => s.diaspora);
+  const { prestige } = useDerived();
+  const [selected, setSelected] = useState<MutationId | null>(null);
 
-  const onConfirm = () => {
-    if (!can) return;
-    prestige();
-    onClose();
-  };
+  useEffect(() => {
+    if (open) setSelected(null);
+  }, [open]);
 
-  return (
-    <Backdrop onClose={onClose}>
-      <motion.div
-        initial={{ scale: 0.95, opacity: 0 }}
-        animate={{ scale: 1, opacity: 1 }}
-        className="panel w-[min(90vw,420px)] p-5"
-      >
-        <h2 className="font-display text-xl tracking-widest text-accent2">SINGULARITY RESET</h2>
-        <p className="mt-1 text-xs text-muted">
-          Sacrifice all progress for permanent <b>Singularity Shards</b>.
-          Each shard gives +50% to all production — forever.
-        </p>
+  const candidates = useMemo(() => {
+    const rng = mulberry32(Math.imul(seed, 31) + shards * 17 + 1);
+    const pool = [...MUTATION_IDS];
+    const out: MutationId[] = [];
+    while (out.length < 3 && pool.length > 0) {
+      const id = pick(rng, pool);
+      out.push(id);
+      pool.splice(pool.indexOf(id), 1);
+    }
+    return out;
+  }, [seed, shards]);
 
-        <div className="mt-3 rounded-md border border-border bg-bg/40 p-3 text-sm">
-          <Row label="Lifetime Quanta" value={formatNumber(preview.totalShards === 0 ? 0 : Math.pow(10, preview.newShards || 0))} />
-          <Row label="Shards gained" value={`+${preview.newShards}`} accent="text-accent2" />
-          <Row label="Total shards after" value={formatNumber(preview.totalShards)} accent="text-accent2" />
-          <Row label="New multiplier" value={formatMult(preview.nextMult)} accent="text-accent2" />
-        </div>
+  if (!open) return null;
 
-        <p className="mt-2 text-[10px] italic text-muted">
-          Formula: shards = floor(log10(lifetimeQuanta))
-        </p>
+  const progress = Math.min(1, lifetime.minerals / DIASPORA_THRESHOLD);
 
-        <div className="mt-4 flex gap-2">
-          <button className="btn flex-1" onClick={onClose}>
-            Cancel
-          </button>
-          <button className="btn btn-primary flex-1" onClick={onConfirm} disabled={!can}>
-            {can ? 'Collapse the Wavefunction' : 'Not enough Quanta'}
-          </button>
-        </div>
-      </motion.div>
-    </Backdrop>
-  );
-}
-
-function Row({ label, value, accent = 'text-text' }: { label: string; value: string; accent?: string }) {
-  return (
-    <div className="flex items-center justify-between py-0.5">
-      <span className="text-[11px] text-muted">{label}</span>
-      <span className={`numeric text-sm ${accent}`}>{value}</span>
-    </div>
-  );
-}
-
-function Backdrop({ children, onClose }: { children: React.ReactNode; onClose: () => void }) {
   return (
     <div
-      className="fixed inset-0 z-50 grid place-items-center bg-black/60 backdrop-blur-sm"
+      className="fixed inset-0 z-40 flex items-center justify-center bg-black/70 p-4"
       onClick={onClose}
     >
-      <div onClick={(e) => e.stopPropagation()}>{children}</div>
+      <div
+        className="panel w-full max-w-lg p-5"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="mb-1 text-sm font-semibold uppercase tracking-widest text-purple-300">
+          Diaspora Protocol
+        </div>
+        <div className="mb-4 text-xs text-muted">
+          Consume a critical mass, launch a seed probe into a new galaxy, and pick a
+          permanent mutation for every future run.
+        </div>
+
+        <div className="mb-3 flex justify-between text-sm">
+          <span className="text-muted">Lifetime minerals</span>
+          <span className={prestige.ready ? 'text-emerald-300' : 'text-white'}>
+            {formatNumber(lifetime.minerals)} / {formatNumber(DIASPORA_THRESHOLD)}
+          </span>
+        </div>
+        <div className="mb-4 h-1.5 overflow-hidden rounded bg-bg">
+          <div className="h-full bg-purple-400" style={{ width: `${progress * 100}%` }} />
+        </div>
+
+        <div className="mb-4 grid grid-cols-3 gap-2 text-center text-xs">
+          <div className="rounded border border-border bg-bg/40 p-2">
+            <div className="text-muted">New shards</div>
+            <div className="text-lg text-white">{prestige.ready ? prestige.newShards : 0}</div>
+          </div>
+          <div className="rounded border border-border bg-bg/40 p-2">
+            <div className="text-muted">Total shards</div>
+            <div className="text-lg text-white">{prestige.totalShards}</div>
+          </div>
+          <div className="rounded border border-border bg-bg/40 p-2">
+            <div className="text-muted">Multiplier</div>
+            <div className="text-lg text-purple-200">{prestige.nextMult.toFixed(1)}x</div>
+          </div>
+        </div>
+
+        <div className="mb-1 text-[10px] uppercase tracking-wider text-muted">
+          Choose a mutation (persists forever)
+        </div>
+        <div className="mb-4 flex flex-col gap-1.5">
+          {candidates.map((id) => {
+            const m = MUTATIONS[id];
+            return (
+              <button
+                key={id}
+                className={`rounded border p-2 text-left text-xs transition-colors ${
+                  selected === id
+                    ? 'border-purple-400 bg-purple-500/15 text-white'
+                    : 'border-border bg-bg/40 text-muted hover:border-purple-400/60'
+                }`}
+                onClick={() => setSelected(id)}
+              >
+                <span className="font-semibold text-white">{m.name}</span> — {m.description}
+              </button>
+            );
+          })}
+        </div>
+
+        <button
+          className="btn btn-primary w-full py-2"
+          disabled={!prestige.ready || !selected}
+          onClick={() => {
+            if (selected) {
+              diaspora(selected);
+              onClose();
+            }
+          }}
+        >
+          {prestige.ready ? 'Seed new galaxy' : `Need ${formatNumber(DIASPORA_THRESHOLD)} lifetime minerals`}
+        </button>
+      </div>
     </div>
   );
 }

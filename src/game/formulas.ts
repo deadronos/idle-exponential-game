@@ -135,7 +135,7 @@ export function computeMultipliers(save: SaveShape): Multipliers {
     if (!m) continue;
     if (m.effect.kind === 'probeCostDiscount') {
       mult.probeCostDiscount = Math.min(0.9, mult.probeCostDiscount + m.effect.value);
-    } else {
+    } else if (m.effect.kind !== 'startProbes') {
       applyEffect(mult, m.effect);
     }
   }

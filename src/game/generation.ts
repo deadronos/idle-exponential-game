@@ -175,6 +175,20 @@ export function generateSystem(seed: number, run: number): SystemDef {
 
   bodies.sort((a, b) => a.orbitRadius - b.orbitRadius);
 
+  // Onboarding guard: the nearest body should be a decent mineral source so
+  // the first launch is productive. Swap it with the richest mineral body.
+  if (bodies[0].factors.minerals < 0.8) {
+    const richestIndex = bodies.reduce(
+      (best, b, i) => (b.factors.minerals > bodies[best].factors.minerals ? i : best),
+      0,
+    );
+    if (richestIndex !== 0) {
+      const tmp = bodies[0];
+      bodies[0] = bodies[richestIndex];
+      bodies[richestIndex] = tmp;
+    }
+  }
+
   const home: BodyDef = {
     id: 'home',
     name: 'Foundry-01',

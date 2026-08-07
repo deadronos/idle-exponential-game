@@ -1,208 +1,178 @@
-// Quantum Foundry — app shell.
-//
-// Layout:
-//   ┌──────────────────── TopBar ────────────────────┐
-//   │ LeftPanel │       R3F Scene        │ RightPanel│
-//   │ buildings │   (manual click area)  │ research  │
-//   │ upgrades  │                         │ planets   │
-//   │ stats     │                         │ save/load │
-//   └─────────────────────────────────────────────────┘
-//
-// On boot we apply offline progress and show a "Welcome back" toast.
-
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
-import { TopBar } from './components/TopBar';
-import { BuildingList } from './components/BuildingCard';
-import { ResearchTree } from './components/ResearchTree';
-import { PlanetView } from './components/PlanetView';
-import { StatsPanel } from './components/StatsPanel';
-import { SaveLoad } from './components/SaveLoad';
-import { PrestigeModal } from './components/PrestigeModal';
-import { ManualClickArea, type ClickFloater } from './components/ManualClickArea';
-import { FactoryScene } from './scene/FactoryScene';
-import { UpgradesPanel } from './components/UpgradesPanel';
-import { useGameLoop } from './hooks/useGameLoop';
-import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
-import { useDerived } from './hooks/useDerived';
+import { useCallback, useEffect, useState } from 'react';
+import BodyPanel from './components/BodyPanel';
+import EventLog from './components/EventLog';
+import FleetPanel from './components/FleetPanel';
+import FoundryCard from './components/FoundryCard';
+import PrestigeModal from './components/PrestigeModal';
+import ResearchPanel from './components/ResearchPanel';
+import SaveLoad from './components/SaveLoad';
+import StatsPanel from './components/StatsPanel';
+import SystemMap from './components/SystemMap';
+import TopBar, { type PanelId } from './components/TopBar';
+import UpgradesPanel from './components/UpgradesPanel';
 import { useGame } from './game/state';
-import type { BuildingId } from './game/types';
-import { formatDuration, formatNumber } from './utils/number';
-
-type Panel = 'research' | 'stats' | 'save' | 'planets';
-
-let nextFloaterId = 1;
+import { useDerived } from './hooks/useDerived';
+import { useGameLoop } from './hooks/useGameLoop';
+import {
+  useKeyboardShortcuts,
+  type ShortcutAction,
+} from './hooks/useKeyboardShortcuts';
+import { formatNumber } from './utils/number';
 
 export default function App() {
-  const [panel, setPanel] = useState<Panel | null>(null);
+  const [panel, setPanel] = useState<PanelId | null>(null);
   const [prestigeOpen, setPrestigeOpen] = useState(false);
-  const [hoveredId, setHoveredId] = useState<BuildingId | null>(null);
+  const [selected, setSelected] = useState<string | null>(null);
   const { bootReport, clearBootReport } = useGameLoop();
-  const [bootVisible, setBootVisible] = useState(true);
-
-  // Click-to-mine is handled at the section level (not on the canvas) so the
-  // click always lands on a stable DOM target regardless of R3F stacking.
-  const [floaters, setFloaters] = useState<ClickFloater[]>([]);
-  const sectionRef = useRef<HTMLElement | null>(null);
+  const { rates, mult } = useDerived();
   const manualClick = useGame((s) => s.manualClick);
-  const { multipliers, rates } = useDerived();
+  const buyProbe = useGame((s) => s.buyProbe);
 
-  // Dismiss the boot toast after 6s.
-  useEffect(() => {
-    if (!bootReport) return;
-    const id = window.setTimeout(() => {
-      setBootVisible(false);
-      clearBootReport();
-    }, 6000);
-    return () => window.clearTimeout(id);
-  }, [bootReport, clearBootReport]);
+  const salvage = useCallback(() => {
+    const amount = Math.max(1, rates.minerals * 0.05 * mult.shardMult * mult.global);
+    manualClick(amount);
+  }, [rates.minerals, mult, manualClick]);
 
-  const onShortcut = useCallback((action: string) => {
-    if (action === 'open:prestige') setPrestigeOpen(true);
-    else if (action === 'open:research') setPanel('research');
-    else if (action === 'open:stats') setPanel('stats');
-    else if (action === 'open:save') setPanel('save');
-    else setPanel((p) => p);
-  }, []);
+  const onShortcut = useCallback(
+    (action: ShortcutAction) => {
+      switch (action) {
+        case 'open:research':
+          setPanel('research');
+          break;
+        case 'open:upgrades':
+          setPanel('upgrades');
+          break;
+        case 'open:stats':
+          setPanel('stats');
+          break;
+        case 'open:save':
+          setPanel('save');
+          break;
+        case 'open:prestige':
+          setPrestigeOpen(true);
+          break;
+        case 'buy:probe':
+          buyProbe();
+          break;
+        case 'salvage':
+          salvage();
+          break;
+        case 'close':
+          setPanel(null);
+          setPrestigeOpen(false);
+          setSelected(null);
+          break;
+      }
+    },
+    [buyProbe, salvage],
+  );
+
   useKeyboardShortcuts(onShortcut);
 
-  // Esc closes any open panel.
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setPanel(null);
-        setPrestigeOpen(false);
-      }
-      if (e.key === 'Tab') {
-        e.preventDefault();
-        setPanel((p) => (p === 'planets' ? null : 'planets'));
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, []);
-
-  const openPanel = (p: 'prestige' | 'research' | 'stats' | 'save' | 'planets') => {
-    if (p === 'prestige') setPrestigeOpen(true);
-    else setPanel(p);
-  };
-
-  const onSceneClick = (e: React.MouseEvent<HTMLElement>) => {
-    // Clicks on HUD text and floater texts are pointer-events-none so they
-    // pass through here. Every other click on the section (canvas pixels,
-    // empty space) bubbles up and mines. We use currentTarget's rect so the
-    // floater spawns relative to the section, not the deepest child.
-    const rect = e.currentTarget.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    const y = e.clientY - rect.top;
-    // Click reward scales with current Quanta/sec so clicks stay meaningful
-    // even late in the game. Always at least 1.
-    const base = (rates.quanta ?? 0) * 0.05 + 1;
-    const amount = Math.max(1, base * multipliers.shardMult * multipliers.global);
-    manualClick(amount);
-    setFloaters((arr) => [
-      ...arr.slice(-12),
-      { id: nextFloaterId++, x, y, text: '+' + formatNumber(amount) },
-    ]);
-  };
-
-  const expireFloater = useCallback((id: number) => {
-    setFloaters((arr) => arr.filter((f) => f.id !== id));
-  }, []);
+    if (!bootReport) return;
+    const t = window.setTimeout(clearBootReport, 12_000);
+    return () => window.clearTimeout(t);
+  }, [bootReport, clearBootReport]);
 
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden">
-      <TopBar onOpen={openPanel} />
+    <div className="flex h-screen w-screen flex-col overflow-hidden bg-bg text-text">
+      <TopBar onOpen={setPanel} onOpenPrestige={() => setPrestigeOpen(true)} />
 
       <main className="flex flex-1 gap-2 overflow-hidden p-2">
-        {/* Left: buildings + upgrades */}
-        <aside className="panel flex w-[320px] flex-col gap-2 overflow-y-auto p-2 md:w-[360px]">
-          <SectionTitle>Buildings</SectionTitle>
-          <BuildingList hoveredId={hoveredId} setHoveredId={setHoveredId} />
-          <SectionTitle>Upgrades</SectionTitle>
-          <UpgradesPanel />
-          <SectionTitle>Hotkeys</SectionTitle>
-          <div className="rounded-md border border-border bg-bg/40 p-2 text-[10px] leading-relaxed text-muted">
-            <div>1 – 4 : Buy 1 of each building</div>
-            <div>Space : Manual click (Quanta)</div>
-            <div>R : Research · E : Stats · S : Save</div>
-            <div>P : Prestige · Tab : Planets</div>
-            <div>Esc : Close panel</div>
-          </div>
-        </aside>
+        <section className="panel relative flex-1 overflow-hidden">
+          <SystemMap
+            selectedId={selected}
+            onSelect={setSelected}
+            onSalvage={salvage}
+          />
 
-        {/* Center: R3F scene + manual click overlay. The section itself is
-            the click target so events land on a stable DOM target no matter
-            what R3F's canvas does to event propagation. */}
-        <section
-          ref={sectionRef}
-          onClick={onSceneClick}
-          className="relative flex-1 cursor-crosshair overflow-hidden rounded-md border border-border"
-        >
-          <FactoryScene hoveredId={hoveredId} />
-          <ManualClickArea floaters={floaters} onExpire={expireFloater} />
-          {/* Top-left HUD */}
-          <div className="pointer-events-none absolute left-2 top-2 z-10 flex flex-col gap-1 text-[10px] text-muted">
-            <div>Click anywhere on the planet to mine Quanta.</div>
-            <div>Buildings pulse faster as production scales.</div>
-          </div>
-        </section>
-
-        {/* Right: panel area */}
-        <aside className="panel hidden w-[360px] flex-col overflow-hidden p-2 lg:flex">
-          {panel === null && (
-            <div className="flex h-full items-center justify-center text-center text-xs text-muted">
-              <div>
-                <div className="font-display text-base tracking-widest text-text">SYSTEM READY</div>
-                <p className="mt-2 max-w-[260px]">
-                  Open a panel from the top right to manage research, planets, statistics, or save data.
-                </p>
-                <p className="mt-3 text-[10px] italic">
-                  Or just click your planet and watch the foundry grow.
-                </p>
-              </div>
+          {bootReport && bootReport.cappedMs > 0 && (
+            <div className="absolute left-1/2 top-4 w-max max-w-lg -translate-x-1/2 rounded border border-accent/40 bg-panel/95 px-4 py-2 text-xs shadow-xl">
+              Welcome back — while you were gone the swarm harvested{' '}
+              <span className="text-white">{formatNumber(bootReport.gains.minerals)}</span> minerals,{' '}
+              <span className="text-white">{formatNumber(bootReport.gains.volatiles)}</span> volatiles, and{' '}
+              <span className="text-white">{formatNumber(bootReport.gains.data)}</span> data.
+              <button className="ml-2 text-muted hover:text-white" onClick={clearBootReport}>
+                ✕
+              </button>
             </div>
           )}
-          {panel === 'research' && <ResearchTree onClose={() => setPanel(null)} />}
-          {panel === 'stats' && <StatsPanel onClose={() => setPanel(null)} />}
-          {panel === 'save' && <SaveLoad onClose={() => setPanel(null)} />}
-          {panel === 'planets' && <PlanetView onClose={() => setPanel(null)} />}
+
+          {selected && (
+            <BodyPanel bodyId={selected} onClose={() => setSelected(null)} />
+          )}
+        </section>
+
+        <aside className="flex w-80 flex-col gap-2 overflow-y-auto">
+          <FoundryCard />
+          <FleetPanel
+            onSelect={(id) => {
+              setSelected(id);
+              setPanel(null);
+            }}
+          />
+          <div className="panel p-3 text-[11px] leading-relaxed text-muted">
+            <div className="mb-1 text-xs text-white">The swarm never stops replicating.</div>
+            Send probes to mine <span className="text-white">minerals</span>, harvest{' '}
+            <span className="text-white">volatiles</span> (fuel), and decode{' '}
+            <span className="text-white">data</span>. Worlds are finite — when a body is
+            depleted, expand. Fabricate probes with <span className="text-white">1</span>,
+            research with <span className="text-white">R</span>, and eventually trigger the{' '}
+            <span className="text-purple-300">Diaspora</span> with <span className="text-white">P</span>.
+          </div>
         </aside>
       </main>
 
-      <AnimatePresence>
-        {prestigeOpen && <PrestigeModal onClose={() => setPrestigeOpen(false)} />}
-      </AnimatePresence>
+      <EventLog />
 
-      <AnimatePresence>
-        {bootVisible && bootReport && bootReport.cappedMs > 0 && (
-          <motion.div
-            initial={{ y: -40, opacity: 0 }}
-            animate={{ y: 0, opacity: 1 }}
-            exit={{ y: -40, opacity: 0 }}
-            className="pointer-events-none fixed left-1/2 top-20 z-40 -translate-x-1/2"
-          >
-            <div className="panel px-4 py-2 text-center text-xs">
-              <div className="font-display text-sm tracking-widest text-accent">WELCOME BACK</div>
-              <div className="mt-1 text-muted">
-                Your factory produced{' '}
-                <span className="numeric text-quanta">+{formatNumber(bootReport.gains.quanta)} Quanta</span>{' '}
-                while you were away ({formatDuration(bootReport.cappedMs / 1000)}, capped at 24h).
-              </div>
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      {panel && (
+        <PanelOverlay
+          panel={panel}
+          onClose={() => setPanel(null)}
+          onSelectBody={(id) => {
+            setSelected(id);
+            setPanel(null);
+          }}
+        />
+      )}
+      <PrestigeModal open={prestigeOpen} onClose={() => setPrestigeOpen(false)} />
     </div>
   );
 }
 
-function SectionTitle({ children }: { children: React.ReactNode }) {
+function PanelOverlay({
+  panel,
+  onClose,
+  onSelectBody,
+}: {
+  panel: PanelId;
+  onClose: () => void;
+  onSelectBody: (id: string) => void;
+}) {
   return (
-    <div className="mt-1 flex items-center gap-2 text-[10px] uppercase tracking-widest text-muted">
-      <div className="h-px flex-1 bg-border" />
-      <span>{children}</span>
-      <div className="h-px flex-1 bg-border" />
+    <div
+      className="fixed inset-0 z-30 flex items-center justify-center bg-black/60 p-4"
+      onClick={onClose}
+    >
+      <div
+        className="panel max-h-[80vh] w-full max-w-xl overflow-y-auto p-4"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="mb-3 flex items-center justify-between">
+          <span className="text-sm font-semibold uppercase tracking-widest text-accent">
+            {panel}
+          </span>
+          <button className="btn" onClick={onClose}>
+            Esc
+          </button>
+        </div>
+        {panel === 'research' && <ResearchPanel />}
+        {panel === 'upgrades' && <UpgradesPanel />}
+        {panel === 'stats' && <StatsPanel />}
+        {panel === 'save' && <SaveLoad />}
+        {panel === 'fleet' && <FleetPanel onSelect={onSelectBody} />}
+      </div>
     </div>
   );
 }

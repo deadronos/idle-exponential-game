@@ -26,7 +26,7 @@ import {
   type UpgradeId,
 } from './types';
 
-const SAVE_KEY = 'progenitor/save/v' + SAVE_VERSION;
+export const SAVE_KEY = 'progenitor/save/v' + SAVE_VERSION;
 const RESOURCES: ResourceKey[] = ['minerals', 'volatiles', 'data'];
 
 const systemCache = new Map<string, SystemDef>();
@@ -60,12 +60,12 @@ function emptySave(seed = 1, run = 0): SaveShape {
     version: SAVE_VERSION,
     seed,
     run,
-    resources: { minerals: 0, volatiles: 0, data: 0 },
+    resources: { minerals: 0, volatiles: 150, data: 0 },
     lifetime: { minerals: 0, volatiles: 0, data: 0 },
     probes: 1,
     buildQueue: { count: 0, etaMs: 0 },
     bodies,
-    upgrades: {},
+    upgrades: {} as SaveShape['upgrades'],
     research: {},
     mutations: [],
     shards: 0,

@@ -1,68 +1,34 @@
-// Quantum Foundry — number formatting.
-//
-// We follow the spec: regular notation up to 1e6, then SI suffixes, and
-// exponential scientific notation once we cross 1e15. Above 1e15 we use
-// `decimal.js` to avoid floating-point drift.
-
+// Number formatting: SI prefixes below 1e15, scientific above (decimal.js).
 import Decimal from 'decimal.js';
 
-const SI_SUFFIXES = ['', 'K', 'M', 'B', 'T', 'Qa', 'Qi', 'Sx', 'Sp', 'Oc', 'No', 'Dc'];
+const SI = ['', 'K', 'M', 'B', 'T', 'Qa', 'Qi'];
 
-const SCI_THRESHOLD = 1e15;
-const SI_THRESHOLD = 1e6;
-
-/** Format a number for the UI. Returns a short, human-readable string. */
-export function formatNumber(n: number, fractionDigits = 2): string {
-  if (!Number.isFinite(n)) return '∞';
-  if (n === 0) return '0';
-  const sign = n < 0 ? '-' : '';
-  const abs = Math.abs(n);
-
-  if (abs < SI_THRESHOLD) {
-    // Up to ~1e6 — show with thousands separators.
-    return sign + abs.toLocaleString('en-US', {
-      maximumFractionDigits: 0,
-    });
+export function formatNumber(v: number): string {
+  if (!Number.isFinite(v) || v <= 0) return v <= 0 ? '0' : '∞';
+  if (v < 10) return v.toFixed(1);
+  if (v < 1000) return Math.floor(v).toString();
+  if (v < 1e15) {
+    const tier = Math.min(SI.length - 1, Math.floor(Math.log10(v) / 3));
+    const scaled = v / Math.pow(10, tier * 3);
+    return (scaled < 10 ? scaled.toFixed(2) : scaled.toFixed(1)) + SI[tier];
   }
-
-  if (abs < SCI_THRESHOLD) {
-    // SI suffix territory: 1.23M, 4.56T, etc.
-    const tier = Math.min(SI_SUFFIXES.length - 1, Math.floor(Math.log10(abs) / 3));
-    const scaled = abs / Math.pow(1000, tier);
-    return sign + scaled.toFixed(scaled < 10 ? fractionDigits + 1 : fractionDigits) + SI_SUFFIXES[tier];
-  }
-
-  // Scientific notation via decimal.js for precision.
-  const d = new Decimal(abs);
-  const exp = d.log().floor().toNumber(); // floor(log10)
-  const mantissa = d.div(new Decimal(10).pow(exp)).toNumber();
-  return sign + mantissa.toFixed(2) + 'e' + exp;
+  return new Decimal(v).toExponential(3).replace('e+', 'e');
 }
 
-/** Format a rate ("per second") — appends /s. */
-export function formatRate(n: number): string {
-  return formatNumber(n) + '/s';
+export function formatRate(v: number): string {
+  return `${formatNumber(v)}/s`;
 }
 
-/** Format a duration given in seconds. */
-export function formatDuration(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds < 0) return '∞';
-  if (seconds < 1) return seconds.toFixed(2) + 's';
-  if (seconds < 60) return seconds.toFixed(1) + 's';
-  if (seconds < 3600) return Math.floor(seconds / 60) + 'm ' + Math.floor(seconds % 60) + 's';
-  if (seconds < 86400) {
-    const h = Math.floor(seconds / 3600);
-    const m = Math.floor((seconds % 3600) / 60);
-    return `${h}h ${m}m`;
-  }
-  const d = Math.floor(seconds / 86400);
-  const h = Math.floor((seconds % 86400) / 3600);
-  return `${d}d ${h}h`;
+export function formatDuration(ms: number): string {
+  const s = Math.max(0, Math.round(ms / 1000));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  if (m < 60) return r > 0 ? `${m}m ${r}s` : `${m}m`;
+  const h = Math.floor(m / 60);
+  return `${h}h ${m % 60}m`;
 }
 
-/** Format a multiplier like "1.50x" or "1.5e3x". */
-export function formatMult(n: number): string {
-  if (!Number.isFinite(n)) return '∞x';
-  if (n < 1000) return n.toFixed(2) + 'x';
-  return formatNumber(n) + 'x';
+export function formatPercent(v: number): string {
+  return `${Math.round(v * 100)}%`;
 }

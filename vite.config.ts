@@ -5,7 +5,7 @@ import { fileURLToPath } from 'url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-// Quantum Foundry — Vite config.
+// Progenitor — Vite config.
 // React fast-refresh + path alias for clean imports.
 export default defineConfig({
   plugins: [react()],
@@ -24,7 +24,6 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks: {
-          three: ['three', '@react-three/fiber', '@react-three/drei'],
           motion: ['framer-motion'],
         },
       },
