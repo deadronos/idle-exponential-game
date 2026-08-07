@@ -1,0 +1,137 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Sci-fi theme tokens — bound to Tailwind via tailwind.config.js */
+:root {
+  --color-bg: #070b18;
+  --color-panel: #0d1326;
+  --color-panel-2: #131a32;
+  --color-border: #1f2a4a;
+  --color-text: #e6ecff;
+  --color-muted: #8a93b8;
+  --color-accent: #7df9ff;
+  --color-accent-2: #b388ff;
+  --color-good: #4ade80;
+  --color-bad: #f87171;
+  --color-quanta: #7df9ff;
+  --color-energy: #fbbf24;
+  --color-matter: #c084fc;
+  --color-glow: rgba(125, 249, 255, 0.45);
+  color-scheme: dark;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background: var(--color-bg);
+  color: var(--color-text);
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+/* Subtle animated starfield backdrop */
+body {
+  background:
+    radial-gradient(ellipse at top, rgba(125, 249, 255, 0.06), transparent 60%),
+    radial-gradient(ellipse at bottom, rgba(179, 136, 255, 0.05), transparent 60%),
+    var(--color-bg);
+  overflow: hidden;
+}
+
+/* Scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--color-border);
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--color-accent);
+}
+
+/* Common helpers */
+.panel {
+  background: linear-gradient(180deg, var(--color-panel) 0%, var(--color-panel-2) 100%);
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  backdrop-filter: blur(6px);
+}
+
+.btn {
+  @apply inline-flex items-center justify-center gap-1 rounded-md border border-border px-2 py-1 text-xs font-semibold text-text transition;
+  background: rgba(255, 255, 255, 0.03);
+}
+.btn:hover:not(:disabled) {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+  background: rgba(125, 249, 255, 0.08);
+}
+.btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.btn-primary {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+}
+.btn-primary:hover:not(:disabled) {
+  background: rgba(125, 249, 255, 0.12);
+  box-shadow: 0 0 18px var(--color-glow);
+}
+
+.numeric {
+  font-variant-numeric: tabular-nums;
+  font-family: 'JetBrains Mono', monospace;
+}
+
+/* Floating "+X Quanta" animations on manual click */
+.float-text {
+  position: absolute;
+  pointer-events: none;
+  font-weight: 700;
+  font-size: 14px;
+  color: var(--color-quanta);
+  text-shadow: 0 0 8px var(--color-glow);
+  animation: floatUp 1.2s ease-out forwards;
+  user-select: none;
+}
+@keyframes floatUp {
+  0% {
+    opacity: 0;
+    transform: translateY(0) scale(0.8);
+  }
+  20% {
+    opacity: 1;
+    transform: translateY(-10px) scale(1.05);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-60px) scale(0.95);
+  }
+}
+
+/* Loading screen */
+.boot {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: var(--color-bg);
+  color: var(--color-muted);
+  font-family: 'Orbitron', sans-serif;
+  letter-spacing: 0.1em;
+  z-index: 9999;
+}
