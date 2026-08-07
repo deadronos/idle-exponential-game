@@ -152,7 +152,11 @@ export default function BodyPanel({ bodyId, onClose }: Props) {
             className={smallBtn}
             disabled={!reassignTarget || working.minerals + working.volatiles + working.data < 1}
             onClick={() => {
-              if (reassignTarget) reassign(body.id, 'minerals', reassignTarget, reassignTask, 1);
+              if (!reassignTarget) return;
+              // Pick whichever task actually has probes here, so the move
+              // doesn't silently fail when only volatiles/data are working.
+              const sourceTask = (TASKS.find((t) => working[t] > 0) ?? 'minerals') as TaskKey;
+              reassign(body.id, sourceTask, reassignTarget, reassignTask, 1);
             }}
           >
             Move 1
