@@ -1,66 +1,107 @@
-// Quantum Foundry — type definitions
-// All game state is plain JSON-serializable so we can persist via Zustand persist.
+// Progenitor — shared type definitions.
+// All game state is plain JSON-serializable so it persists via Zustand.
 
-export type ResourceKey = 'quanta' | 'energy' | 'matter';
+export type ResourceKey = 'minerals' | 'volatiles' | 'data';
+export type TaskKey = ResourceKey; // probes are assigned one of three tasks
+export type StarType = 'yellow' | 'red' | 'blue' | 'white';
+export type BodyType = 'rocky' | 'ice' | 'gas' | 'asteroid' | 'derelict' | 'exotic';
 
-export interface Resources {
-  quanta: number;
-  energy: number;
-  matter: number;
-}
+export type BodyModifierId =
+  | 'richVeins'
+  | 'ammoniaFog'
+  | 'micrometeorSwarm'
+  | 'ancientWreckage'
+  | 'quietCore'
+  | 'crystallineShell'
+  | 'turbulentAtmosphere'
+  | 'deepCrust';
 
-/** Tracks lifetime production for prestige math. */
-export interface Lifetime {
-  quanta: number;
-  energy: number;
-  matter: number;
-}
-
-export type BuildingId = 'miner' | 'reactor' | 'fabricator' | 'dysonNode';
-export type BuildingKind = BuildingId;
-
-export interface BuildingDef {
-  id: BuildingId;
+export interface BodyDef {
+  id: string;
   name: string;
-  description: string;
-  /** Per-building base production per second. */
-  baseProduction: Partial<Resources>;
-  /** Base cost in Quanta for the first unit. */
-  baseCost: number;
-  /** Cost growth per unit owned. Default 1.15 (15% more expensive each purchase). */
-  growth: number;
-  /** Visual hint for the R3F scene. */
+  type: BodyType;
+  orbitRadius: number;
+  orbitAngle: number;
+  size: number;
   color: string;
-  /** Visual category for instanced rendering. */
-  shape: 'cube' | 'cylinder' | 'sphere' | 'tower';
+  /** Finite resource reserves. */
+  reserves: Record<ResourceKey, number>;
+  /** Extraction-rate factor per resource (0.1..4). */
+  factors: Record<ResourceKey, number>;
+  /** 0..1; penalizes extraction until hazard resistance is researched. */
+  hazard: number;
+  modifier: BodyModifierId | null;
 }
 
-export interface BuildingState {
-  owned: number;
-  /** Total ever built (used to derive some upgrade gating). */
-  lifetime: number;
+export interface SystemDef {
+  seed: number;
+  run: number;
+  star: { name: string; type: StarType; color: string };
+  home: BodyDef;
+  bodies: BodyDef[];
 }
+
+// --- Simulation state -------------------------------------------------------
+
+export interface TransitBatch {
+  id: number;
+  from: string;
+  to: string;
+  task: TaskKey;
+  count: number;
+  etaMs: number;
+  totalMs: number;
+}
+
+export interface BodyState {
+  discovered: boolean;
+  /** Amount already extracted from this body's reserves. */
+  consumed: Record<ResourceKey, number>;
+  /** Probes currently working at this body, per task. */
+  working: Record<TaskKey, number>;
+  /** Probe batches in transit to this body. */
+  transits: TransitBatch[];
+}
+
+export interface BuildQueue {
+  count: number;
+  /** Milliseconds until the currently-fabricating probe completes. */
+  etaMs: number;
+}
+
+// --- Progression content ----------------------------------------------------
 
 export type UpgradeId =
-  | 'quantumEfficiency'
-  | 'reactorOverclock'
-  | 'matterSynthesis'
-  | 'dysonResonance'
-  | 'powerGrid';
+  | 'probeChassis'
+  | 'ionDrive'
+  | 'deepVeins'
+  | 'fusionCell'
+  | 'assemblyLine';
+
+export type UpgradeEffect =
+  | { kind: 'extractionMultiplier'; target: ResourceKey; value: number }
+  | { kind: 'travelSpeed'; value: number }
+  | { kind: 'fuelEfficiency'; value: number }
+  | { kind: 'buildSpeed'; value: number };
 
 export interface UpgradeDef {
   id: UpgradeId;
   name: string;
   description: string;
-  /** Quanta cost to purchase (one-shot). */
-  cost: number;
-  /** Multiplier applied to a specific building's baseProduction. 1.5 = +50%. */
-  buildingMultiplier?: Partial<Record<BuildingId, number>>;
-  /** Global multiplier on a resource's production. */
-  resourceMultiplier?: Partial<Record<ResourceKey, number>>;
+  cost: Partial<Record<ResourceKey, number>>;
+  effect: UpgradeEffect;
 }
 
-export type ResearchBranch = 'automation' | 'physics' | 'exotics';
+export type ResearchBranch = 'metallurgy' | 'propulsion' | 'automation';
+
+export type ResearchEffect =
+  | { kind: 'extractionMultiplier'; target: ResourceKey; value: number }
+  | { kind: 'travelSpeed'; value: number }
+  | { kind: 'fuelEfficiency'; value: number }
+  | { kind: 'buildSpeed'; value: number }
+  | { kind: 'hazardResist'; value: number }
+  | { kind: 'globalExtraction'; value: number }
+  | { kind: 'unlockAutoAssign' };
 
 export interface ResearchDef {
   id: string;
@@ -68,88 +109,109 @@ export interface ResearchDef {
   tier: number;
   name: string;
   description: string;
-  /** Cost in Quanta. */
-  cost: number;
-  /** Prerequisite research ids (must all be purchased). */
+  cost: Partial<Record<ResourceKey, number>>;
   requires: string[];
-  /** Effect of purchasing. */
   effect: ResearchEffect;
 }
 
-export type ResearchEffect =
-  | { kind: 'buildingMultiplier'; target: BuildingId; value: number }
-  | { kind: 'resourceMultiplier'; target: ResourceKey; value: number }
-  | { kind: 'globalProduction'; value: number }
-  | { kind: 'costDiscount'; value: number }
-  | { kind: 'doubleMiner' };
+export type MutationId =
+  | 'mineralOverdrive'
+  | 'cheapReplication'
+  | 'volatileHarvest'
+  | 'rapidAssembly'
+  | 'seedSwarm'
+  | 'fuelSippers'
+  | 'dataMinds'
+  | 'densePayload';
 
-export interface ResearchState {
-  purchased: Record<string, true>;
-}
+export type MutationEffect =
+  | { kind: 'extractionMultiplier'; target: ResourceKey; value: number }
+  | { kind: 'probeCostDiscount'; value: number }
+  | { kind: 'buildSpeed'; value: number }
+  | { kind: 'startProbes'; value: number }
+  | { kind: 'fuelEfficiency'; value: number }
+  | { kind: 'travelSpeed'; value: number };
 
-export type PlanetId = 'home' | 'volcanic' | 'crystal';
-
-export interface PlanetDef {
-  id: PlanetId;
+export interface MutationDef {
+  id: MutationId;
   name: string;
   description: string;
-  /** Cost in Quanta to colonize. 0 = starting planet. */
-  cost: number;
-  /** Per-resource production multiplier. */
-  productionMultiplier: Partial<Record<ResourceKey, number>>;
-  /** Per-building cost multiplier (higher = more expensive). */
-  costMultiplier: number;
-  /** Visual palette for the R3F scene. */
-  palette: {
-    ground: string;
-    sky: string;
-    accent: string;
-  };
+  effect: MutationEffect;
 }
 
-export interface PlanetState {
-  colonized: Record<PlanetId, true | undefined>;
-  active: PlanetId;
+export type EventId =
+  | 'solarFlare'
+  | 'meteorShower'
+  | 'derelictSignal'
+  | 'fuelCache'
+  | 'rogueAI';
+
+export type TimedModifierKind = 'travelSpeed' | 'extraction' | 'buildSpeed';
+
+export interface EventDef {
+  id: EventId;
+  name: string;
+  description: string;
+  modifier?: { kind: TimedModifierKind; target?: ResourceKey; value: number; durationMs: number };
+  /** One-shot resource grant, expressed as seconds of current rate. */
+  grant?: { target: ResourceKey; secondsOfRate: number };
 }
 
-export interface FloatingText {
+export interface ActiveModifier {
+  id: EventId;
+  kind: TimedModifierKind;
+  target?: ResourceKey;
+  value: number;
+  expiresAt: number;
+}
+
+export interface EventLogEntry {
   id: number;
-  x: number;
-  y: number;
+  at: number;
   text: string;
-  color: string;
-  born: number;
+  tone: 'info' | 'good' | 'bad';
 }
 
-/** Aggregate multipliers derived from upgrades / research / shards / planet. */
+// --- Derived math -----------------------------------------------------------
+
 export interface Multipliers {
-  building: Record<BuildingId, number>;
-  resource: Record<ResourceKey, number>;
-  costDiscount: number; // 0..1, 0.1 = 10% off
-  global: number; // applied to all production
-  shardMult: number; // 1.5^shards
-  offlineCapMs: number; // 24h
-  /** Quantum Duplication flag — Miner doubles on top of everything. */
-  duplication: boolean;
+  extraction: Record<ResourceKey, number>;
+  travelSpeed: number;
+  fuelEfficiency: number;
+  buildSpeed: number;
+  hazardResist: number; // 0..0.8
+  probeCostDiscount: number; // 0..0.9
+  global: number;
+  shardMult: number;
+  autoAssign: boolean;
 }
 
-export const SAVE_VERSION = 4;
+// --- Save shape -------------------------------------------------------------
 
 export interface SaveShape {
   version: number;
-  resources: Resources;
-  lifetime: Lifetime;
-  buildings: Record<BuildingId, BuildingState>;
+  seed: number;
+  run: number;
+  resources: Record<ResourceKey, number>;
+  lifetime: Record<ResourceKey, number>;
+  probes: number;
+  buildQueue: BuildQueue;
+  bodies: Record<string, BodyState>;
   upgrades: Record<UpgradeId, true | undefined>;
-  research: ResearchState;
-  planets: PlanetState;
+  research: Record<string, true>;
+  mutations: MutationId[];
   shards: number;
-  lastTick: number;
-  lastSave: number;
-  /** Lightweight stats for the StatsPanel. */
+  activeModifiers: ActiveModifier[];
+  nextEventAt: number;
+  eventLog: EventLogEntry[];
   stats: {
     manualClicks: number;
-    totalPurchased: number;
+    probesBuilt: number;
+    diasporas: number;
     startedAt: number;
   };
+  lastTick: number;
+  lastSave: number;
 }
+
+export const SAVE_VERSION = 1;

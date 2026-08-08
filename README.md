@@ -1,10 +1,13 @@
-# Quantum Foundry
+# Progenitor
 
-A 4X-inspired exponential idle game. Build a self-replicating quantum factory
-that mines **Quanta**, researches tech, and colonizes new planets.
+A von Neumann **self-replication idle/simulation** game. You are the sole
+surviving probe seed. Build copies of yourself, swarm across a procedurally
+generated star system, consume finite worlds, and eventually seed a new galaxy
+through the **Diaspora** prestige layer.
 
-Built with React 18 + TypeScript + Vite + Zustand + React Three Fiber + Tailwind +
-framer-motion. No external game engines — only the React ecosystem.
+Built with React 18 + TypeScript + Vite + Zustand + Tailwind + framer-motion.
+No game engine — the simulation is a small pure-logic layer unit-tested with
+vitest.
 
 ## Quick start
 
@@ -13,7 +16,7 @@ npm install
 npm run dev
 ```
 
-Open http://localhost:5173 — the factory boots on **Helios Prime**.
+Open http://localhost:5173 — your swarm boots in orbit around **Foundry-01**.
 
 ## Scripts
 
@@ -23,88 +26,103 @@ Open http://localhost:5173 — the factory boots on **Helios Prime**.
 | `npm run build`    | Type-check + production build to `dist/`  |
 | `npm run preview`  | Serve the built bundle locally            |
 | `npm run typecheck`| TypeScript only                           |
+| `npm test`         | Vitest unit tests for the game logic      |
 
 ## How to play
 
-* **Click the planet** (or press `Space`) to mine Quanta manually.
-* Buy **Miners, Reactors, Fabricators, Dyson Nodes** (1–4 or `x1/x10/x100/Max`).
-* Spend Quanta on **Upgrades** (one-shots) and **Research** (3 branches, exponential).
-* Reach **1e12 Quanta** to colonize **Vulcanar-7**; reach **1e15** to colonize **Resonant Crystallis**.
-* Hit a wall? Run a **Singularity** (`P`) — convert lifetime Quanta into
-  permanent **Singularity Shards** (`1.5x` per shard).
+* **Fabricate probes** at the Foundry (`1`). Every copy costs more than the
+  last — that cost curve *is* the self-replication math.
+* **Send probes** to bodies to mine **Minerals**, harvest **Volatiles**
+  (travel fuel), or decode **Data** (research). Travel takes time and burns
+  fuel proportional to orbital distance.
+* **Worlds are finite.** A body's reserves drain as you extract; depleted
+  worlds go dark and you must expand outward.
+* **Research** 3 branches (`R`): Metallurgy (extraction), Propulsion
+  (speed/fuel), Automation (build speed + auto-routing). Buy one-shot
+  Upgrades (`U`).
+* Reach **100K lifetime minerals**, then trigger the **Diaspora** (`P`):
+  convert lifetime mass into permanent **Evolution Shards** (1.5x per shard)
+  and choose 1 of 3 random **Mutations** that persist forever.
+* Watch for **random events** — solar flares, meteor showers, derelict
+  signals — they buff or debuff the swarm for 60s.
 
 ## Architecture
 
 ```
 src/
   game/
-    types.ts        — Plain JSON types (SaveShape, Resources, etc.)
-    formulas.ts     — Cost, production, prestige math (all exponentials)
-    engine.ts       — Offline catch-up + tick driver
-    state.ts        — Zustand store, persist middleware
-    buildings.ts    — Building catalogue (4)
-    upgrades.ts     — One-shot upgrades (5)
-    research.ts     — Research tree (Automation fully implemented)
-    planets.ts      — Colonizable planets (3)
-  components/
-    TopBar.tsx
-    BuildingCard.tsx, BuildingList.tsx
-    UpgradesPanel.tsx
-    ResearchTree.tsx
-    PlanetView.tsx
-    StatsPanel.tsx
-    PrestigeModal.tsx
-    SaveLoad.tsx
-    ManualClickArea.tsx
-    NumberDisplay.tsx
-  scene/
-    FactoryScene.tsx — R3F canvas, instanced meshes, conveyor animation
+    types.ts      — JSON-serializable SaveShape + shared types
+    rng.ts        — seeded PRNG (mulberry32)
+    generation.ts — deterministic procedural star-system generation
+    formulas.ts   — cost, travel, extraction, prestige math
+    engine.ts     — tick: extraction, transit, build queue, events, offline
+    content.ts    — upgrades, research tree, mutations, event catalogue
+    state.ts      — Zustand store + localStorage persistence
   hooks/
-    useGameLoop.ts        — rAF + 100ms tick + offline progress
+    useGameLoop.ts        — offline catch-up + 100ms tick
+    useDerived.ts         — rates, per-body summaries, prestige preview
     useKeyboardShortcuts.ts
-    useDerived.ts         — rates, multipliers, prestige preview
-  utils/
-    number.ts        — formatting helpers (SI + scientific, decimal.js above 1e15)
+  components/
+    SystemMap.tsx         — SVG orbital map with animated probe transit
+    BodyPanel.tsx         — per-body send / recall / reassign controls
+    FoundryCard.tsx       — probe fabrication + queue
+    FleetPanel.tsx        — global fleet overview
+    ResearchPanel.tsx, UpgradesPanel.tsx
+    PrestigeModal.tsx     — shards + mutation pick
+    EventLog.tsx, StatsPanel.tsx, SaveLoad.tsx, TopBar.tsx
+  utils/number.ts         — SI + scientific formatting (decimal.js > 1e15)
   App.tsx
-  main.tsx
-  index.css
 ```
 
-## Exponential mechanics cheat sheet
+## Simulation cheat sheet
 
 | Concept            | Formula                                              |
 |--------------------|------------------------------------------------------|
-| Building cost      | `baseCost * growth^owned * planetCost * (1-discount)`|
-| Per-building rate  | `baseProduction[res] * count * buildingMult * resourceMult * global * shardMult` |
-| Singularity shards | `floor(log10(lifetimeQuanta))`                       |
-| Shard multiplier   | `1.5^shards`                                         |
-| Quantum Duplication| Special: doubles Miner output on top of everything   |
+| Probe cost         | `10 * 1.15^owned * (1 - mutationDiscount)`            |
+| Travel time        | `distance / (60px/s * speedMult)`                    |
+| Travel fuel        | `distance * 0.05 * count * fuelMult`                 |
+| Extraction        | `working * baseRate * bodyFactor * mult * hazardFactor` |
+| Hazard factor      | `1 - hazard * (1 - resistance)`                      |
+| Evolution shards   | `floor(log10(lifetimeMinerals))`                     |
+| Shard multiplier   | `1.5^shards`                                          |
 
-All math up to ~1e15 stays in JS `number`; above that, `decimal.js` keeps things honest.
+## Procedural generation
+
+Every run generates a new star system from `(seed, run)`:
+
+* 9 bodies with types (rocky, ice, gas, asteroid, exotic, derelict), names,
+  orbit positions, finite reserves, and hazard levels
+* 8 possible anomalies ("Rich Veins", "Ancient Wreckage", ...) that change
+  extraction factors
+* Star types bias resource availability
+* Later runs scale reserves up to keep pace with shard multipliers
+
+Generation is deterministic, so saves only store the seed plus per-body
+consumed amounts.
 
 ## Save format
 
-* Auto-saves to `localStorage` under `quantum-foundry/save/v4` every 10 seconds.
-* Manual **Export / Import** as JSON in the Save panel.
+* Auto-saves to `localStorage` under `progenitor/save/v1` every 10 seconds.
+* Manual **Export / Import** as JSON in the Save panel (`S`).
 * Schema is versioned; mismatched versions trigger a hard reset (intentional —
-  no migration toolchain is needed for a v0 build).
+  no migration toolchain for a v0 build).
 
 ## Hotkeys
 
 | Key       | Action                          |
 |-----------|---------------------------------|
-| `1`–`4`   | Buy 1 of buildings 1..4         |
-| `Space`   | Manual click                    |
+| `1`       | Fabricate a probe               |
+| `Space`   | Salvage sweep (click-to-earn)   |
 | `R`       | Research panel                  |
-| `E`       | Stats panel                     |
-| `S`       | Save / Load panel               |
-| `P`       | Prestige                        |
-| `Tab`     | Planets                         |
-| `Esc`     | Close any open panel            |
+| `U`       | Upgrades panel                  |
+| `E`       | Fleet / stats panel             |
+| `S`       | Save panel                      |
+| `P`       | Diaspora (prestige)             |
+| `Esc`     | Close any panel                 |
 
 ## Performance
 
-* One `InstancedMesh` per building shape — up to 1024 buildings per shape.
-* 100ms production tick; visual update is per-frame via `useFrame`.
-* Memoized selectors via `useShallow` so unrelated state changes don't re-render the whole tree.
-* Target: 60fps with 1000+ buildings on a modern laptop.
+* 100ms simulation tick; the SVG map re-renders per frame only for transit
+  animation.
+* The save is small (seed + per-body counters), so snapshotting state at 10Hz
+  is negligible.

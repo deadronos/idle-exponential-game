@@ -1,73 +1,217 @@
-// Quantum Foundry — game loop driver.
-//
-// The runtime split is intentional:
-//   - rAF fires every frame (typically 60Hz); we use that for visual lerp
-//     targets and a "smooth numbers" tween.
-//   - A separate 100ms tick accumulates production. This keeps state updates
-//     at 10Hz which is plenty for an idle game and avoids per-frame set().
-//   - When the tab is restored, we apply offline progress (capped at 24h).
-//
-// We do NOT call requestAnimationFrame directly in the engine — the React
-// layer (useGameLoop) owns the loop. The engine only exposes the math.
+// Progenitor — simulation engine. Pure functions over SaveShape + SystemDef,
+// so the React layer only owns the loop timing.
 
-import { computeMultipliers, totalProduction } from './formulas';
-import { PLANETS } from './planets';
-import type { SaveShape } from './types';
+import { EVENTS } from './content';
+import {
+  buildTimeMs,
+  computeMultipliers,
+  extractionRate,
+  hazardFactor,
+  remainingReserves,
+} from './formulas';
+import type {
+  ActiveModifier,
+  EventLogEntry,
+  ResourceKey,
+  SaveShape,
+  SystemDef,
+  TransitBatch,
+} from './types';
 
 export const TICK_MS = 100;
 export const OFFLINE_CAP_MS = 24 * 60 * 60 * 1000;
+export const EVENT_MIN_MS = 120_000;
+export const EVENT_MAX_MS = 300_000;
+
+const RESOURCES: ResourceKey[] = ['minerals', 'volatiles', 'data'];
+
+let eventIdCounter = 1;
+
+/** Total per-second extraction across all bodies. */
+export function currentRates(
+  save: SaveShape,
+  system: SystemDef,
+): Record<ResourceKey, number> {
+  const mult = computeMultipliers(save);
+  const rates: Record<ResourceKey, number> = { minerals: 0, volatiles: 0, data: 0 };
+  for (const body of system.bodies) {
+    const bs = save.bodies[body.id];
+    if (!bs) continue;
+    const hf = hazardFactor(body.hazard, mult.hazardResist);
+    for (const res of RESOURCES) {
+      rates[res] += extractionRate(bs.working[res], res, body.factors[res], mult, hf);
+    }
+  }
+  return rates;
+}
+
+/** One simulation step. Mutates the save in place. */
+export function tick(save: SaveShape, system: SystemDef, dtMs: number, now: number): void {
+  if (dtMs <= 0) return;
+  advanceTransits(save, dtMs);
+  advanceBuildQueue(save, dtMs);
+  applyExtraction(save, system, dtMs);
+  expireModifiers(save, now);
+  if (save.nextEventAt <= now) {
+    handleEvent(save, system, now);
+  }
+  save.lastTick = now;
+}
+
+/** Arrive transit batches whose eta has elapsed. */
+export function advanceTransits(save: SaveShape, dtMs: number): void {
+  for (const key of Object.keys(save.bodies)) {
+    const bs = save.bodies[key];
+    const arrived: TransitBatch[] = [];
+    const rest: TransitBatch[] = [];
+    for (const t of bs.transits) {
+      const remaining = t.etaMs - dtMs;
+      if (remaining <= 0) {
+        arrived.push(t);
+      } else {
+        rest.push({ ...t, etaMs: remaining });
+      }
+    }
+    for (const t of arrived) {
+      bs.working[t.task] += t.count;
+    }
+    bs.transits = rest;
+  }
+}
+
+/** Fabricate queued probes sequentially. */
+export function advanceBuildQueue(save: SaveShape, dtMs: number): void {
+  const q = save.buildQueue;
+  if (q.count <= 0) return;
+  q.etaMs -= dtMs;
+  const mult = computeMultipliers(save);
+  while (q.count > 0 && q.etaMs <= 0) {
+    q.count -= 1;
+    save.probes += 1;
+    q.etaMs += buildTimeMs(mult.buildSpeed);
+  }
+}
+
+/** Extract resources, capped by each body's remaining reserves. */
+export function applyExtraction(save: SaveShape, system: SystemDef, dtMs: number): void {
+  const mult = computeMultipliers(save);
+  const dt = dtMs / 1000;
+  for (const body of system.bodies) {
+    const bs = save.bodies[body.id];
+    if (!bs) continue;
+    const hf = hazardFactor(body.hazard, mult.hazardResist);
+    for (const res of RESOURCES) {
+      const n = bs.working[res];
+      if (n <= 0) continue;
+      const rate = extractionRate(n, res, body.factors[res], mult, hf);
+      const remaining = remainingReserves(body, bs.consumed)[res];
+      const produced = Math.min(rate * dt, Math.max(0, remaining));
+      if (produced <= 0) continue;
+      bs.consumed[res] += produced;
+      save.resources[res] += produced;
+      save.lifetime[res] += produced;
+    }
+  }
+}
+
+/** Drop timed modifiers that have expired. */
+export function expireModifiers(save: SaveShape, now: number): void {
+  save.activeModifiers = save.activeModifiers.filter((m) => m.expiresAt > now);
+}
+
+/**
+ * Fire one random event: grant a resource burst or apply a timed modifier,
+ * then schedule the next event. `rng` is injectable for tests.
+ */
+export function handleEvent(
+  save: SaveShape,
+  system: SystemDef,
+  now: number,
+  rng: () => number = Math.random,
+): void {
+  const ev = EVENTS[Math.floor(rng() * EVENTS.length)];
+  let tone: EventLogEntry['tone'] = 'info';
+
+  if (ev.grant) {
+    const rates = currentRates(save, system);
+    const amount = rates[ev.grant.target] * ev.grant.secondsOfRate;
+    save.resources[ev.grant.target] += amount;
+    save.lifetime[ev.grant.target] += amount;
+    tone = 'good';
+  }
+  if (ev.modifier) {
+    const mod: ActiveModifier = {
+      id: ev.id,
+      kind: ev.modifier.kind,
+      target: ev.modifier.target,
+      value: ev.modifier.value,
+      expiresAt: now + ev.modifier.durationMs,
+    };
+    save.activeModifiers.push(mod);
+    tone = mod.value < 1 ? 'bad' : 'good';
+  }
+
+  save.eventLog = [
+    ...save.eventLog.slice(-20),
+    {
+      id: eventIdCounter++,
+      at: now,
+      text: `${ev.name} — ${ev.description}`,
+      tone,
+    },
+  ];
+  save.nextEventAt = now + Math.floor(EVENT_MIN_MS + rng() * (EVENT_MAX_MS - EVENT_MIN_MS));
+}
 
 export interface OfflineReport {
   durationMs: number;
   cappedMs: number;
-  gains: { quanta: number; energy: number; matter: number };
+  gains: Record<ResourceKey, number>;
 }
 
 /**
- * Apply offline progress to a save. Returns the report so the UI can show
- * "Welcome back — your factory earned X Quanta while you were gone".
- *
- * We cap the offline window at 24h per spec; longer absences get 24h worth
- * of production and the rest is silently discarded.
+ * Apply offline progress (capped at 24h). Extraction is exact per-body
+ * (respecting reserves); transits and the build queue advance; modifiers
+ * expire by wall clock. New events are not generated while away.
  */
 export function applyOfflineProgress(
   save: SaveShape,
+  system: SystemDef,
   now: number = Date.now(),
 ): OfflineReport {
   const elapsed = Math.max(0, now - save.lastTick);
   const capped = Math.min(elapsed, OFFLINE_CAP_MS);
   if (capped <= 0) {
-    return { durationMs: elapsed, cappedMs: 0, gains: { quanta: 0, energy: 0, matter: 0 } };
+    save.lastTick = now;
+    return { durationMs: elapsed, cappedMs: 0, gains: { minerals: 0, volatiles: 0, data: 0 } };
   }
-  const mult = computeMultipliers(save);
-  const prod = totalProduction(save.buildings, mult);
-  const planet = PLANETS[save.planets.active];
-  const sec = capped / 1000;
-  const gains = {
-    quanta: (prod.quanta ?? 0) * sec,
-    energy: (prod.energy ?? 0) * sec,
-    matter: (prod.matter ?? 0) * sec,
-  };
-  // Mutate the save in-place — this function is called once at boot before
-  // the first tick, so there's no race.
-  save.resources.quanta += gains.quanta;
-  save.resources.energy += gains.energy;
-  save.resources.matter += gains.matter;
-  save.lifetime.quanta += gains.quanta;
-  save.lifetime.energy += gains.energy;
-  save.lifetime.matter += gains.matter;
-  save.lastTick = now;
-  // Touched planet cost multiplier — we keep the active planet unchanged.
-  void planet;
-  return { durationMs: elapsed, cappedMs: capped, gains };
-}
 
-/**
- * Compute the player's effective production right now.
- * This is a thin wrapper kept here so the React layer doesn't need to
- * import formulas directly when it just wants a snapshot.
- */
-export function snapshotProduction(save: SaveShape) {
+  const before = { ...save.resources };
+  advanceTransits(save, capped);
+
+  const q = save.buildQueue;
   const mult = computeMultipliers(save);
-  return totalProduction(save.buildings, mult);
+  let t = capped;
+  while (q.count > 0 && t > 0) {
+    if (q.etaMs > t) {
+      q.etaMs -= t;
+      t = 0;
+      break;
+    }
+    t -= q.etaMs;
+    q.count -= 1;
+    save.probes += 1;
+    q.etaMs = buildTimeMs(mult.buildSpeed);
+  }
+
+  applyExtraction(save, system, capped);
+  expireModifiers(save, now);
+  save.lastTick = now;
+
+  const gains: Record<ResourceKey, number> = {
+    minerals: save.resources.minerals - before.minerals,
+    volatiles: save.resources.volatiles - before.volatiles,
+    data: save.resources.data - before.data,
+  };
+  return { durationMs: elapsed, cappedMs: capped, gains };
 }

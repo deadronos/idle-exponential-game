@@ -1,73 +1,51 @@
-// Quantum Foundry — keyboard shortcuts.
-//
-// 1..4 = buy 1 of each building (in BUILDING_ORDER)
-// Space = manual click
-// S = open Save / Load panel
-// P = open Prestige modal
-// R = open Research panel
-// E = open Stats panel
-//
-// Inputs are ignored when focus is inside a text field.
+// Global hotkeys for panels and quick actions.
 
 import { useEffect } from 'react';
-import { BUILDING_ORDER } from '../game/buildings';
-import { useGame } from '../game/state';
 
-export type ShortcutHandler = (action: string) => void;
+export type ShortcutAction =
+  | 'open:research'
+  | 'open:upgrades'
+  | 'open:stats'
+  | 'open:save'
+  | 'open:prestige'
+  | 'close'
+  | 'buy:probe'
+  | 'salvage';
 
-function isTypingTarget(el: EventTarget | null): boolean {
-  if (!(el instanceof HTMLElement)) return false;
-  const tag = el.tagName;
-  return tag === 'INPUT' || tag === 'TEXTAREA' || el.isContentEditable;
-}
-
-export function useKeyboardShortcuts(onAction: ShortcutHandler) {
-  const buyBuilding = useGame((s) => s.buyBuilding);
-
+export function useKeyboardShortcuts(onAction: (action: ShortcutAction) => void) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (isTypingTarget(e.target)) return;
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
-      if (e.repeat) return;
-      switch (e.key) {
-        case '1':
-        case '2':
-        case '3':
-        case '4': {
-          const idx = Number(e.key) - 1;
-          const id = BUILDING_ORDER[idx];
-          if (id) {
-            e.preventDefault();
-            buyBuilding(id, 1);
-            onAction('buy:' + id);
-          }
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      const key = e.key.toLowerCase();
+      switch (key) {
+        case 'r':
+          onAction('open:research');
           break;
-        }
-        case ' ':
-        case 'Spacebar': {
-          e.preventDefault();
-          onAction('click');
+        case 'u':
+          onAction('open:upgrades');
           break;
-        }
+        case 'e':
+          onAction('open:stats');
+          break;
         case 's':
-        case 'S':
           onAction('open:save');
           break;
         case 'p':
-        case 'P':
           onAction('open:prestige');
           break;
-        case 'r':
-        case 'R':
-          onAction('open:research');
+        case 'escape':
+          onAction('close');
           break;
-        case 'e':
-        case 'E':
-          onAction('open:stats');
+        case '1':
+          onAction('buy:probe');
+          break;
+        case ' ':
+          e.preventDefault();
+          onAction('salvage');
           break;
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [buyBuilding, onAction]);
+  }, [onAction]);
 }

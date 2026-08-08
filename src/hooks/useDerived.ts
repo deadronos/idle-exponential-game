@@ -1,92 +1,149 @@
-// useDerived — derived game state for components.
-//
-// The store holds the canonical save; this hook folds the saved data through
-// the formula layer so components get per-second rates, current multipliers,
-// and other "live" views without re-computing everywhere.
+// Derived state: everything the UI needs that is computed, not stored.
 
+import { useMemo } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { useGame } from '../game/state';
+import { MUTATIONS } from '../game/content';
+import { currentRates } from '../game/engine';
 import {
-  buildingCost,
-  buildingOutput,
+  buildTimeMs,
   computeMultipliers,
-  prestigePreview,
-  totalProduction,
+  diasporaPreview,
+  extractionRate,
+  hazardFactor,
+  remainingReserves,
 } from '../game/formulas';
-import { BUILDINGS, BUILDING_ORDER } from '../game/buildings';
-import { PLANETS } from '../game/planets';
-import type { BuildingId, Multipliers, ResourceKey, SaveShape } from '../game/types';
+import { generateSystem } from '../game/generation';
+import { useGame } from '../game/state';
+import type {
+  BodyDef,
+  Multipliers,
+  ResourceKey,
+  SaveShape,
+  SystemDef,
+  TaskKey,
+} from '../game/types';
+
+const RESOURCES: ResourceKey[] = ['minerals', 'volatiles', 'data'];
+
+export interface BodyDerived {
+  body: BodyDef;
+  working: Record<TaskKey, number>;
+  transitCount: number;
+  remaining: Record<ResourceKey, number>;
+  rates: Record<ResourceKey, number>;
+  exhausted: boolean;
+}
 
 export interface DerivedState {
-  multipliers: Multipliers;
+  system: SystemDef;
+  mult: Multipliers;
   rates: Record<ResourceKey, number>;
-  perBuilding: Record<BuildingId, { total: number; perSec: Record<ResourceKey, number> }>;
-  prestige: ReturnType<typeof prestigePreview>;
-  /** Time to next affordable purchase across all buildings. */
-  cheapestAffordable: { id: BuildingId; seconds: number; cost: number } | null;
+  deployed: number;
+  idle: number;
+  prestige: ReturnType<typeof diasporaPreview>;
+  bodies: BodyDerived[];
+  buildQueue: { count: number; etaMs: number; perUnitMs: number };
+  mutationNames: string[];
 }
 
 export function useDerived(): DerivedState {
-  const { resources, buildings, upgrades, research, planets, shards, lifetime } = useGame(
-    useShallow((s: SaveShape & { tick: unknown; manualClick: unknown }) => ({
+  const snapshot = useGame(
+    useShallow((s: SaveShape) => ({
+      seed: s.seed,
+      run: s.run,
       resources: s.resources,
-      buildings: s.buildings,
+      probes: s.probes,
+      buildQueue: s.buildQueue,
+      bodies: s.bodies,
       upgrades: s.upgrades,
       research: s.research,
-      planets: s.planets,
+      mutations: s.mutations,
       shards: s.shards,
+      activeModifiers: s.activeModifiers,
       lifetime: s.lifetime,
     })),
   );
 
+  const system = useMemo(
+    () => generateSystem(snapshot.seed, snapshot.run),
+    [snapshot.seed, snapshot.run],
+  );
+
   const saveLike = {
+    ...snapshot,
     version: 0,
-    resources,
-    lifetime,
-    buildings,
-    upgrades,
-    research,
-    planets,
-    shards,
     lastTick: 0,
     lastSave: 0,
-    stats: { manualClicks: 0, totalPurchased: 0, startedAt: 0 },
+    nextEventAt: 0,
+    eventLog: [],
+    stats: { manualClicks: 0, probesBuilt: 0, diasporas: 0, startedAt: 0 },
   } as unknown as SaveShape;
 
-  const mult = computeMultipliers(saveLike);
-  const rates = totalProduction(buildings, mult);
-  const planet = PLANETS[planets.active];
+  const mult = useMemo(() => computeMultipliers(saveLike), [snapshot]);
+  const rates = useMemo(() => currentRates(saveLike, system), [snapshot, system]);
+  const prestige = useMemo(() => diasporaPreview(saveLike), [snapshot.lifetime, snapshot.shards]);
 
-  const perBuilding = {} as DerivedState['perBuilding'];
-  BUILDING_ORDER.forEach((id) => {
-    const def = BUILDINGS[id];
-    const owned = buildings[id].owned;
-    const out = buildingOutput(id, owned, mult);
-    let cost = 0;
-    if (owned >= 0) {
-      cost = buildingCost(def.baseCost, owned, def.growth, mult.costDiscount, planet.costMultiplier);
-    }
-    perBuilding[id] = { total: cost, perSec: out as Record<ResourceKey, number> };
-  });
+  const bodies: BodyDerived[] = useMemo(
+    () =>
+      system.bodies.map((body) => {
+        const bs = snapshot.bodies[body.id];
+        const working = bs?.working ?? { minerals: 0, volatiles: 0, data: 0 };
+        const transitCount =
+          bs?.transits.reduce((acc, t) => acc + t.count, 0) ?? 0;
+        const consumed = bs?.consumed ?? { minerals: 0, volatiles: 0, data: 0 };
+        const remaining = remainingReserves(body, consumed);
+        const hf = hazardFactor(body.hazard, mult.hazardResist);
+        const bodyRates = {} as Record<ResourceKey, number>;
+        for (const res of RESOURCES) {
+          bodyRates[res] = extractionRate(
+            working[res],
+            res,
+            body.factors[res],
+            mult,
+            hf,
+          );
+        }
+        return {
+          body,
+          working,
+          transitCount,
+          remaining,
+          rates: bodyRates,
+          exhausted: RESOURCES.every((res) => remaining[res] <= 0),
+        };
+      }),
+    [system, snapshot.bodies, mult],
+  );
 
-  // Cheapest affordable (or soon-affordable) building.
-  let cheapest: { id: BuildingId; seconds: number; cost: number } | null = null;
-  const qRate = rates.quanta;
-  BUILDING_ORDER.forEach((id) => {
-    const cost = perBuilding[id].total;
-    if (cost <= resources.quanta) {
-      if (!cheapest || cost < cheapest.cost) cheapest = { id, seconds: 0, cost };
-    } else if (qRate > 0) {
-      const sec = (cost - resources.quanta) / qRate;
-      if (!cheapest || sec < cheapest.seconds) cheapest = { id, seconds: sec, cost };
-    }
-  });
+  const deployed = useMemo(
+    () =>
+      bodies.reduce(
+        (acc, b) =>
+          acc +
+          b.working.minerals +
+          b.working.volatiles +
+          b.working.data +
+          b.transitCount,
+        0,
+      ),
+    [bodies],
+  );
+
+  const mutationNames = snapshot.mutations.map((id) => MUTATIONS[id]?.name ?? id);
 
   return {
-    multipliers: mult,
+    system,
+    mult,
     rates,
-    perBuilding,
-    prestige: prestigePreview(saveLike),
-    cheapestAffordable: cheapest,
+    deployed,
+    idle: snapshot.probes - deployed,
+    prestige,
+    bodies,
+    buildQueue: {
+      count: snapshot.buildQueue.count,
+      etaMs: snapshot.buildQueue.etaMs,
+      perUnitMs: buildTimeMs(mult.buildSpeed),
+    },
+    mutationNames,
   };
 }

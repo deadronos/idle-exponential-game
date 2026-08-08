@@ -1,101 +1,58 @@
-// Quantum Foundry — main game loop hook.
-//
-// Wires the rAF + 100ms tick, drives offline progress, and exposes a
-// "smooth numbers" ref so the UI can lerp displayed values for the
-// floating-point effect requested by the spec.
+// Game loop: offline catch-up on boot, then a single rAF loop that drives
+// both the 100 ms simulation tick and the per-frame animation heartbeat.
 
-import { useEffect, useRef, useState } from 'react';
-import { TICK_MS, applyOfflineProgress, OFFLINE_CAP_MS } from '../game/engine';
+import { useCallback, useEffect, useState } from 'react';
+import { applyOfflineProgress, type OfflineReport } from '../game/engine';
+import { generateSystem } from '../game/generation';
 import { useGame } from '../game/state';
+import { tickFrame } from './useFrame';
 
-interface LoopOptions {
-  /** How fast displayed values lerp toward target (0..1). 0.18 ≈ "smooth". */
-  smoothing?: number;
-}
+const TICK_MS = 100;
 
-/**
- * useGameLoop — run once at the App root.
- *   1. Applies offline progress on mount.
- *   2. Schedules rAF which accumulates fractional time and fires the
- *      100ms tick when enough has passed.
- *   3. Auto-saves every 10s.
- */
-export function useGameLoop(opts: LoopOptions = {}) {
-  const smoothing = opts.smoothing ?? 0.18;
-  const tick = useGame((s) => s.tick);
-  const flush = useGame((s) => s.flush);
-  const [bootReport, setBootReport] = useState<{ cappedMs: number; gains: { quanta: number } } | null>(null);
-
-  // Smoothed numbers for visual floating-text interpolation.
-  const smoothedRef = useRef({ quanta: 0, energy: 0, matter: 0 });
-  const targetRef = useRef({ quanta: 0, energy: 0, matter: 0 });
+export function useGameLoop() {
+  const [bootReport, setBootReport] = useState<OfflineReport | null>(null);
 
   useEffect(() => {
-    // Offline catch-up.
+    // Offline progress on boot (before the first tick).
     const state = useGame.getState();
-    const report = applyOfflineProgress(state);
-    if (report.cappedMs > 0) {
-      // Mutate via setState by re-importing — applyOfflineProgress already
-      // mutated the live store object since zustand stores are mutable.
-      useGame.setState({ resources: { ...state.resources }, lastTick: state.lastTick });
-      setBootReport({ cappedMs: report.cappedMs, gains: { quanta: report.gains.quanta } });
+    const now = Date.now();
+    const elapsed = now - state.lastTick;
+    if (elapsed > 1000) {
+      const clone = JSON.parse(JSON.stringify(state)) as ReturnType<typeof useGame.getState>;
+      const system = generateSystem(clone.seed, clone.run);
+      const report = applyOfflineProgress(clone, system, now);
+      useGame.setState(clone);
+      setBootReport(report);
     }
 
+    // One rAF loop owns the cadence: simulation tick at 100 ms, frame bump
+    // every animation frame. rAF throttles in hidden tabs, so the catch-up
+    // when the tab returns home is handled by the same loop's accumulator.
     let raf = 0;
-    let lastFrame = performance.now();
-    let lastTick = lastFrame;
-    let lastSave = lastFrame;
-
-    const frame = (now: number) => {
-      lastFrame = now;
-
-      // Production tick — fires every TICK_MS.
-      if (now - lastTick >= TICK_MS) {
-        tick(now - lastTick);
-        lastTick = now;
+    let acc = 0;
+    let last = performance.now();
+    const loop = (t: number) => {
+      acc += t - last;
+      last = t;
+      // Cap catch-up to a sane number of steps so a 10-minute background pause
+      // doesn't lock the tab with hundreds of in-line ticks. The remaining
+      // gap is reported as offline progress on the next boot if the tab is
+      // reloaded; otherwise the simulation continues from here.
+      let steps = 0;
+      while (acc >= TICK_MS && steps < 50) {
+        useGame.getState().tick(TICK_MS);
+        acc -= TICK_MS;
+        steps += 1;
       }
-
-      // Auto-save every 10s. Zustand persist writes to storage on every set()
-      // so this is mostly a safety net for storage-quota edge cases.
-      if (now - lastSave >= 10_000) {
-        useGame.setState({ lastSave: Date.now() });
-        flush();
-        lastSave = now;
-      }
-
-      // Smooth display values toward target.
-      const r = useGame.getState().resources;
-      const s = smoothedRef.current;
-      s.quanta += (r.quanta - s.quanta) * smoothing;
-      s.energy += (r.energy - s.energy) * smoothing;
-      s.matter += (r.matter - s.matter) * smoothing;
-      targetRef.current = r;
-
-      raf = requestAnimationFrame(frame);
+      if (acc >= TICK_MS) acc = 0;
+      tickFrame();
+      raf = requestAnimationFrame(loop);
     };
-    raf = requestAnimationFrame(frame);
-
-    // Document-visibility resume: catch up large gaps.
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        const s = useGame.getState();
-        const since = Date.now() - s.lastTick;
-        if (since > OFFLINE_CAP_MS) {
-          // Force a single big tick to keep numbers sane.
-          tick(OFFLINE_CAP_MS);
-        } else if (since > TICK_MS) {
-          tick(since);
-        }
-      }
-    };
-    document.addEventListener('visibilitychange', onVisibility);
-
-    return () => {
-      cancelAnimationFrame(raf);
-      document.removeEventListener('visibilitychange', onVisibility);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    raf = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(raf);
   }, []);
 
-  return { smoothedRef, bootReport, clearBootReport: () => setBootReport(null) };
+  const clearBootReport = useCallback(() => setBootReport(null), []);
+
+  return { bootReport, clearBootReport };
 }

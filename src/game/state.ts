@@ -1,96 +1,141 @@
-// Quantum Foundry — Zustand store with persist middleware.
-//
-// We persist the entire SaveShape to localStorage under a versioned key, so
-// future schema migrations can detect a stale save and reset safely.
+// Progenitor — Zustand store with persistence.
+// The store owns the SaveShape; the engine owns the simulation math.
 
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
-import { BUILDING_ORDER, BUILDINGS } from './buildings';
-import { UPGRADE_ORDER, UPGRADES } from './upgrades';
-import { PLANET_ORDER, PLANETS } from './planets';
-import { RESEARCH } from './research';
-import { buildingCost, computeMultipliers, prestigePreview, totalProduction } from './formulas';
-import { SAVE_VERSION, type BuildingId, type PlanetId, type SaveShape } from './types';
+import { MUTATIONS, MUTATION_IDS, RESEARCH, UPGRADES } from './content';
+import { tick as engineTick } from './engine';
+import {
+  buildTimeMs,
+  computeMultipliers,
+  diasporaPreview,
+  distance,
+  fuelCost,
+  probeCost,
+  travelMs,
+} from './formulas';
+import { generateSystem } from './generation';
+import {
+  SAVE_VERSION,
+  type BodyState,
+  type MutationId,
+  type ResourceKey,
+  type SaveShape,
+  type SystemDef,
+  type TaskKey,
+  type UpgradeId,
+} from './types';
 
-const SAVE_KEY = 'quantum-foundry/save/v' + SAVE_VERSION;
+export const SAVE_KEY = 'progenitor/save/v' + SAVE_VERSION;
+const RESOURCES: ResourceKey[] = ['minerals', 'volatiles', 'data'];
 
-function emptySave(): SaveShape {
-  const buildings = {} as SaveShape['buildings'];
-  BUILDING_ORDER.forEach((id) => {
-    buildings[id] = { owned: 0, lifetime: 0 };
-  });
+const systemCache = new Map<string, SystemDef>();
 
-  const upgrades = {} as SaveShape['upgrades'];
-  UPGRADE_ORDER.forEach((id) => {
-    upgrades[id] = undefined;
-  });
+function getSystem(seed: number, run: number): SystemDef {
+  const key = `${seed}:${run}`;
+  let system = systemCache.get(key);
+  if (!system) {
+    system = generateSystem(seed, run);
+    systemCache.set(key, system);
+  }
+  return system;
+}
 
-  const colonized: SaveShape['planets']['colonized'] = {
-    home: true,
-    volcanic: undefined,
-    crystal: undefined,
-  };
-  PLANET_ORDER.forEach((id) => {
-    if (id !== 'home') colonized[id] = undefined;
-  });
-
+function emptyBodyState(): BodyState {
   return {
-    version: SAVE_VERSION,
-    resources: { quanta: 0, energy: 0, matter: 0 },
-    lifetime: { quanta: 0, energy: 0, matter: 0 },
-    buildings,
-    upgrades,
-    research: { purchased: {} },
-    planets: { colonized, active: 'home' },
-    shards: 0,
-    lastTick: Date.now(),
-    lastSave: Date.now(),
-    stats: { manualClicks: 0, totalPurchased: 0, startedAt: Date.now() },
+    discovered: true,
+    consumed: { minerals: 0, volatiles: 0, data: 0 },
+    working: { minerals: 0, volatiles: 0, data: 0 },
+    transits: [],
   };
 }
 
+function emptySave(seed = 1, run = 0): SaveShape {
+  const system = getSystem(seed, run);
+  const bodies: SaveShape['bodies'] = {};
+  for (const body of [system.home, ...system.bodies]) {
+    bodies[body.id] = emptyBodyState();
+  }
+  return {
+    version: SAVE_VERSION,
+    seed,
+    run,
+    resources: { minerals: 0, volatiles: 150, data: 0 },
+    lifetime: { minerals: 0, volatiles: 0, data: 0 },
+    probes: 1,
+    buildQueue: { count: 0, etaMs: 0 },
+    bodies,
+    upgrades: {} as SaveShape['upgrades'],
+    research: {},
+    mutations: [],
+    shards: 0,
+    activeModifiers: [],
+    nextEventAt: Date.now() + 120_000 + Math.floor(Math.random() * 180_000),
+    eventLog: [],
+    stats: { manualClicks: 0, probesBuilt: 0, diasporas: 0, startedAt: Date.now() },
+    lastTick: Date.now(),
+    lastSave: Date.now(),
+  };
+}
+
+function nextSeed(seed: number, run: number): number {
+  const next = (Math.imul(seed >>> 0, 2654435761) + run + 1) >>> 0;
+  return next === 0 ? 1 : next;
+}
+
+let nextTransitId = 1;
+
+function deployedCount(s: SaveShape): number {
+  let total = 0;
+  for (const key of Object.keys(s.bodies)) {
+    const bs = s.bodies[key];
+    total += bs.working.minerals + bs.working.volatiles + bs.working.data;
+    for (const t of bs.transits) total += t.count;
+  }
+  return total;
+}
+
+function canAfford(resources: SaveShape['resources'], cost: Partial<Record<ResourceKey, number>>): boolean {
+  for (const key of RESOURCES) {
+    if ((cost[key] ?? 0) > resources[key]) return false;
+  }
+  return true;
+}
+
+function pay(
+  resources: SaveShape['resources'],
+  cost: Partial<Record<ResourceKey, number>>,
+): SaveShape['resources'] {
+  const next = { ...resources };
+  for (const key of RESOURCES) {
+    if (cost[key]) next[key] = Math.max(0, next[key] - (cost[key] as number));
+  }
+  return next;
+}
+
 export interface Actions {
-  /** Apply a tick (production accumulation). Called from the game loop. */
   tick: (deltaMs: number) => void;
-  /** Manual click — grants bonus Quanta. */
   manualClick: (amount: number) => void;
-  /** Buy a building N times. */
-  buyBuilding: (id: BuildingId, count: number) => void;
-  /** Buy an upgrade (one-shot). */
-  buyUpgrade: (id: keyof SaveShape['upgrades']) => void;
-  /** Buy a research node. */
-  buyResearch: (id: string) => void;
-  /** Switch active planet (only if colonized). */
-  setActivePlanet: (id: PlanetId) => void;
-  /** Colonize a new planet if affordable. */
-  colonizePlanet: (id: PlanetId) => void;
-  /** Singularity reset. Returns shards gained. */
-  prestige: () => { gained: number };
-  /** Hard reset to a fresh save. */
+  buyProbe: () => boolean;
+  send: (bodyId: string, task: TaskKey, count: number) => boolean;
+  recall: (bodyId: string, task: TaskKey, count: number) => boolean;
+  reassign: (fromId: string, task: TaskKey, toId: string, newTask: TaskKey, count: number) => boolean;
+  autoAssign: () => boolean;
+  buyUpgrade: (id: UpgradeId) => boolean;
+  buyResearch: (id: string) => boolean;
+  diaspora: (mutationId: MutationId) => boolean;
   reset: () => void;
-  /** Replace the entire save (import). */
   importSave: (save: SaveShape) => void;
-  /** Force rehydrate from storage (manual flush hook). */
   flush: () => void;
 }
 
 export type Store = SaveShape & Actions;
 
-// --- Helpers ------------------------------------------------------------------
-
-function clean(v: number): number {
-  if (!Number.isFinite(v)) return 0;
-  if (Math.abs(v) < 1e-9) return 0;
-  return v < 0 ? 0 : v;
-}
-
-function roundResource(v: number): number {
-  if (v >= 1e15) return Math.floor(v);
-  if (v >= 1e6) return Math.round(v);
-  return Math.round(v * 100) / 100;
-}
-
-// --- Store --------------------------------------------------------------------
+const fallbackStorage = {
+  getItem: () => null,
+  setItem: () => undefined,
+  removeItem: () => undefined,
+};
 
 export const useGame = create<Store>()(
   persist(
@@ -100,137 +145,233 @@ export const useGame = create<Store>()(
       tick: (deltaMs) => {
         if (deltaMs <= 0) return;
         const state = get();
-        // Cap delta to avoid huge jumps after tab-restore. Ticks are also
-        // rate-limited in the game loop, so this is just belt-and-suspenders.
-        const deltaSec = Math.min(60, deltaMs / 1000);
-        const mult = computeMultipliers(state);
-        const prod = totalProduction(state.buildings, mult);
-        const next = { ...state.resources };
-        const lifetime = { ...state.lifetime };
-        (Object.keys(prod) as Array<keyof typeof prod>).forEach((k) => {
-          const v = (prod[k] ?? 0) * deltaSec;
-          next[k] = roundResource(clean(next[k] + v));
-          lifetime[k] = lifetime[k] + v;
-        });
-        set({ resources: next, lifetime, lastTick: Date.now() });
+        const system = getSystem(state.seed, state.run);
+        const dt = Math.min(60_000, deltaMs);
+        engineTick(state, system, dt, Date.now());
+        // Engine mutates in place; give React fresh references so every
+        // selector sees the change. The save is small, so a JSON snapshot
+        // at 10Hz is negligible (functions in actions are dropped).
+        set(JSON.parse(JSON.stringify(state)));
       },
 
       manualClick: (amount) => {
         set((s) => ({
-          resources: { ...s.resources, quanta: roundResource(clean(s.resources.quanta + amount)) },
-          lifetime: { ...s.lifetime, quanta: s.lifetime.quanta + amount },
+          resources: { ...s.resources, minerals: s.resources.minerals + amount },
+          lifetime: { ...s.lifetime, minerals: s.lifetime.minerals + amount },
           stats: { ...s.stats, manualClicks: s.stats.manualClicks + 1 },
         }));
       },
 
-      buyBuilding: (id, count) => {
+      buyProbe: () => {
         const state = get();
-        const def = BUILDINGS[id];
-        if (!def || count <= 0) return;
-
         const mult = computeMultipliers(state);
-        const planet = PLANETS[state.planets.active];
+        const cost = probeCost(state.probes, mult.probeCostDiscount);
+        if (state.resources.minerals < cost) return false;
+        set((s) => {
+          const queue = { ...s.buildQueue };
+          if (queue.count === 0) queue.etaMs = buildTimeMs(mult.buildSpeed);
+          queue.count += 1;
+          return {
+            resources: { ...s.resources, minerals: s.resources.minerals - cost },
+            buildQueue: queue,
+            stats: { ...s.stats, probesBuilt: s.stats.probesBuilt + 1 },
+          };
+        });
+        return true;
+      },
 
-        let total = 0;
-        for (let i = 0; i < count; i++) {
-          const c = buildingCost(
-            def.baseCost,
-            state.buildings[id].owned + i,
-            def.growth,
-            mult.costDiscount,
-            planet.costMultiplier,
-          );
-          if (!Number.isFinite(c)) break;
-          total += c;
-        }
-        if (total <= 0) return;
-        if (state.resources.quanta < total) return;
-
+      send: (bodyId, task, count) => {
+        const state = get();
+        if (bodyId === 'home' || count <= 0) return false;
+        const system = getSystem(state.seed, state.run);
+        const body = system.bodies.find((b) => b.id === bodyId);
+        if (!body) return false;
+        const idle = state.probes - deployedCount(state);
+        const actual = Math.min(count, idle);
+        if (actual <= 0) return false;
+        const mult = computeMultipliers(state);
+        const dist = distance(system.home, body);
+        const fuel = fuelCost(dist, actual, mult.fuelEfficiency);
+        if (state.resources.volatiles < fuel) return false;
+        const etaMs = travelMs(dist, mult.travelSpeed);
         set((s) => ({
-          resources: { ...s.resources, quanta: roundResource(clean(s.resources.quanta - total)) },
-          buildings: {
-            ...s.buildings,
-            [id]: {
-              owned: s.buildings[id].owned + count,
-              lifetime: s.buildings[id].lifetime + count,
+          resources: { ...s.resources, volatiles: s.resources.volatiles - fuel },
+          bodies: {
+            ...s.bodies,
+            [bodyId]: {
+              ...s.bodies[bodyId],
+              transits: [
+                ...s.bodies[bodyId].transits,
+                { id: nextTransitId++, from: 'home', to: bodyId, task, count: actual, etaMs, totalMs: etaMs },
+              ],
             },
           },
-          stats: { ...s.stats, totalPurchased: s.stats.totalPurchased + count },
         }));
+        return true;
+      },
+
+      recall: (bodyId, task, count) => {
+        const state = get();
+        if (count <= 0) return false;
+        const system = getSystem(state.seed, state.run);
+        const body = system.bodies.find((b) => b.id === bodyId);
+        if (!body) return false;
+        const available = state.bodies[bodyId].working[task];
+        const actual = Math.min(count, available);
+        if (actual <= 0) return false;
+        const mult = computeMultipliers(state);
+        const dist = distance(body, system.home);
+        const fuel = fuelCost(dist, actual, mult.fuelEfficiency);
+        if (state.resources.volatiles < fuel) return false;
+        const etaMs = travelMs(dist, mult.travelSpeed);
+        set((s) => ({
+          resources: { ...s.resources, volatiles: s.resources.volatiles - fuel },
+          bodies: {
+            ...s.bodies,
+            [bodyId]: {
+              ...s.bodies[bodyId],
+              working: {
+                ...s.bodies[bodyId].working,
+                [task]: s.bodies[bodyId].working[task] - actual,
+              },
+              transits: [
+                ...s.bodies[bodyId].transits,
+                { id: nextTransitId++, from: bodyId, to: 'home', task, count: actual, etaMs, totalMs: etaMs },
+              ],
+            },
+          },
+        }));
+        return true;
+      },
+
+      reassign: (fromId, task, toId, newTask, count) => {
+        const state = get();
+        if (fromId === toId || count <= 0 || toId === 'home') return false;
+        const system = getSystem(state.seed, state.run);
+        const from = system.bodies.find((b) => b.id === fromId);
+        const to = system.bodies.find((b) => b.id === toId);
+        if (!from || !to) return false;
+        const available = state.bodies[fromId].working[task];
+        const actual = Math.min(count, available);
+        if (actual <= 0) return false;
+        const mult = computeMultipliers(state);
+        const dist = distance(from, to);
+        const fuel = fuelCost(dist, actual, mult.fuelEfficiency);
+        if (state.resources.volatiles < fuel) return false;
+        const etaMs = travelMs(dist, mult.travelSpeed);
+        set((s) => ({
+          resources: { ...s.resources, volatiles: s.resources.volatiles - fuel },
+          bodies: {
+            ...s.bodies,
+            [fromId]: {
+              ...s.bodies[fromId],
+              working: {
+                ...s.bodies[fromId].working,
+                [task]: s.bodies[fromId].working[task] - actual,
+              },
+            },
+            [toId]: {
+              ...s.bodies[toId],
+              transits: [
+                ...s.bodies[toId].transits,
+                { id: nextTransitId++, from: fromId, to: toId, task: newTask, count: actual, etaMs, totalMs: etaMs },
+              ],
+            },
+          },
+        }));
+        return true;
+      },
+
+      autoAssign: () => {
+        const state = get();
+        const mult = computeMultipliers(state);
+        if (!mult.autoAssign) return false;
+        const system = getSystem(state.seed, state.run);
+        let idle = state.probes - deployedCount(state);
+        if (idle <= 0) return false;
+        const best = (res: ResourceKey) => {
+          const candidates = system.bodies
+            .filter((b) => {
+              const remaining =
+                b.reserves[res] - (state.bodies[b.id]?.consumed[res] ?? 0);
+              return remaining > 0 && b.factors[res] > 0;
+            })
+            .sort((a, b) => b.factors[res] - a.factors[res]);
+          return candidates[0]?.id;
+        };
+        const plan: Array<[string, TaskKey, number]> = [
+          [best('minerals') ?? '', 'minerals', Math.ceil(idle * 0.5)],
+          [best('volatiles') ?? '', 'volatiles', Math.ceil(idle * 0.3)],
+          [best('data') ?? '', 'data', idle],
+        ];
+        for (const [bodyId, task, count] of plan) {
+          if (!bodyId || count <= 0) continue;
+          if (!get().send(bodyId, task, count)) break;
+          idle = get().probes - deployedCount(get());
+        }
+        return true;
       },
 
       buyUpgrade: (id) => {
         const state = get();
-        if (state.upgrades[id]) return;
+        if (state.upgrades[id]) return false;
         const def = UPGRADES[id];
-        if (!def) return;
-        if (state.resources.quanta < def.cost) return;
+        if (!def || !canAfford(state.resources, def.cost)) return false;
         set((s) => ({
-          resources: { ...s.resources, quanta: roundResource(clean(s.resources.quanta - def.cost)) },
+          resources: pay(s.resources, def.cost),
           upgrades: { ...s.upgrades, [id]: true },
-          stats: { ...s.stats, totalPurchased: s.stats.totalPurchased + 1 },
+          stats: { ...s.stats, probesBuilt: s.stats.probesBuilt },
         }));
+        return true;
       },
 
       buyResearch: (id) => {
         const state = get();
-        if (state.research.purchased[id]) return;
+        if (state.research[id]) return false;
         const def = RESEARCH.find((r) => r.id === id);
-        if (!def) return;
+        if (!def) return false;
         for (const req of def.requires) {
-          if (!state.research.purchased[req]) return;
+          if (!state.research[req]) return false;
         }
-        if (state.resources.quanta < def.cost) return;
+        if (!canAfford(state.resources, def.cost)) return false;
         set((s) => ({
-          resources: { ...s.resources, quanta: roundResource(clean(s.resources.quanta - def.cost)) },
-          research: {
-            purchased: { ...s.research.purchased, [id]: true },
-          },
-          stats: { ...s.stats, totalPurchased: s.stats.totalPurchased + 1 },
+          resources: pay(s.resources, def.cost),
+          research: { ...s.research, [id]: true },
         }));
+        return true;
       },
 
-      setActivePlanet: (id) => {
-        set((s) => {
-          if (!s.planets.colonized[id]) return s;
-          return { planets: { ...s.planets, active: id } };
-        });
-      },
-
-      colonizePlanet: (id) => {
+      diaspora: (mutationId) => {
         const state = get();
-        const def = PLANETS[id];
-        if (!def || state.planets.colonized[id]) return;
-        if (state.resources.quanta < def.cost) return;
-        set((s) => ({
-          resources: { ...s.resources, quanta: roundResource(clean(s.resources.quanta - def.cost)) },
-          planets: {
-            colonized: { ...s.planets.colonized, [id]: true },
-            active: id,
+        const preview = diasporaPreview(state);
+        if (!preview.ready || !MUTATION_IDS.includes(mutationId)) return false;
+        const fresh = emptySave(nextSeed(state.seed, state.run), state.run + 1);
+        fresh.shards = state.shards + preview.newShards;
+        fresh.mutations = [...state.mutations, mutationId];
+        const startBonus = fresh.mutations.reduce(
+          (acc, mid) => {
+            const m = MUTATIONS[mid];
+            if (m && m.effect.kind === 'startProbes') return acc + m.effect.value;
+            return acc;
           },
-        }));
-      },
-
-      prestige: () => {
-        const state = get();
-        const preview = prestigePreview(state);
-        if (preview.newShards <= 0) return { gained: 0 };
-        const fresh = emptySave();
-        set({
-          ...fresh,
-          shards: state.shards + preview.newShards,
-          lastTick: Date.now(),
-          lastSave: Date.now(),
-          stats: { ...state.stats, startedAt: state.stats.startedAt },
-        });
-        return { gained: preview.newShards };
+          0,
+        );
+        fresh.probes = 1 + startBonus;
+        fresh.stats = {
+          ...state.stats,
+          diasporas: state.stats.diasporas + 1,
+        };
+        set({ ...fresh, lastTick: Date.now(), lastSave: Date.now() });
+        return true;
       },
 
       reset: () => set({ ...emptySave() }),
+
       importSave: (save) => {
         if (!save || save.version !== SAVE_VERSION) return;
         set({ ...save, lastTick: Date.now() });
       },
+
       flush: () => {
         useGame.persist?.rehydrate?.();
       },
@@ -238,18 +379,21 @@ export const useGame = create<Store>()(
     {
       name: SAVE_KEY,
       version: SAVE_VERSION,
-      storage: createJSONStorage(() => localStorage),
+      storage: createJSONStorage(() =>
+        typeof localStorage !== 'undefined' ? localStorage : fallbackStorage,
+      ),
       partialize: (state) => {
-        // Persist only the SaveShape; actions are re-attached on rehydrate.
         const {
           tick: _t,
           manualClick: _m,
-          buyBuilding: _b,
+          buyProbe: _b,
+          send: _s,
+          recall: _r,
+          reassign: _ra,
+          autoAssign: _a,
           buyUpgrade: _u,
-          buyResearch: _r,
-          setActivePlanet: _sp,
-          colonizePlanet: _cp,
-          prestige: _p,
+          buyResearch: _r2,
+          diaspora: _d,
           reset: _rs,
           importSave: _i,
           flush: _f,
@@ -264,13 +408,3 @@ export const useGame = create<Store>()(
     },
   ),
 );
-
-// --- Selectors ----------------------------------------------------------------
-
-export const selectResources = (s: Store) => s.resources;
-export const selectBuildings = (s: Store) => s.buildings;
-export const selectUpgrades = (s: Store) => s.upgrades;
-export const selectResearch = (s: Store) => s.research;
-export const selectPlanets = (s: Store) => s.planets;
-export const selectShards = (s: Store) => s.shards;
-export const selectStats = (s: Store) => s.stats;

@@ -15,9 +15,6 @@ export default {
         accent2: 'var(--color-accent-2)',
         good: 'var(--color-good)',
         bad: 'var(--color-bad)',
-        quanta: 'var(--color-quanta)',
-        energy: 'var(--color-energy)',
-        matter: 'var(--color-matter)',
       },
       fontFamily: {
         mono: ['JetBrains Mono', 'ui-monospace', 'SFMono-Regular', 'monospace'],
