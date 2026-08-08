@@ -51,6 +51,9 @@ export interface TransitBatch {
   count: number;
   etaMs: number;
   totalMs: number;
+  /** Scout probes reveal the destination on arrival and are consumed (do not
+   *  join the working pool, do not return). */
+  scout?: boolean;
 }
 
 export interface BodyState {

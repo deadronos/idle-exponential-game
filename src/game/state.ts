@@ -12,6 +12,7 @@ import {
   distance,
   fuelCost,
   probeCost,
+  SCOUT_FUEL_MULT,
   travelMs,
 } from './formulas';
 import { generateSystem } from './generation';
@@ -41,9 +42,9 @@ function getSystem(seed: number, run: number): SystemDef {
   return system;
 }
 
-function emptyBodyState(): BodyState {
+function emptyBodyState(discovered = false): BodyState {
   return {
-    discovered: true,
+    discovered,
     consumed: { minerals: 0, volatiles: 0, data: 0 },
     working: { minerals: 0, volatiles: 0, data: 0 },
     transits: [],
@@ -54,7 +55,8 @@ function emptySave(seed = 1, run = 0): SaveShape {
   const system = getSystem(seed, run);
   const bodies: SaveShape['bodies'] = {};
   for (const body of [system.home, ...system.bodies]) {
-    bodies[body.id] = emptyBodyState();
+    // The Foundry is always known; everything else starts behind the fog.
+    bodies[body.id] = emptyBodyState(body.id === 'home');
   }
   return {
     version: SAVE_VERSION,
@@ -118,6 +120,7 @@ export interface Actions {
   manualClick: (amount: number) => void;
   buyProbe: () => boolean;
   send: (bodyId: string, task: TaskKey, count: number) => boolean;
+  sendScout: (bodyId: string) => boolean;
   recall: (bodyId: string, task: TaskKey, count: number) => boolean;
   reassign: (fromId: string, task: TaskKey, toId: string, newTask: TaskKey, count: number) => boolean;
   autoAssign: () => boolean;
@@ -203,6 +206,47 @@ export const useGame = create<Store>()(
               transits: [
                 ...s.bodies[bodyId].transits,
                 { id: nextTransitId++, from: 'home', to: bodyId, task, count: actual, etaMs, totalMs: etaMs },
+              ],
+            },
+          },
+        }));
+        return true;
+      },
+
+      sendScout: (bodyId) => {
+        const state = get();
+        if (bodyId === 'home') return false;
+        const system = getSystem(state.seed, state.run);
+        const body = system.bodies.find((b) => b.id === bodyId);
+        if (!body) return false;
+        // Already discovered: scouting again is a no-op (return false so the
+        // UI can disable the button), but don't take fuel.
+        if (state.bodies[bodyId]?.discovered) return false;
+        const idle = state.probes - deployedCount(state);
+        if (idle < 1) return false;
+        const mult = computeMultipliers(state);
+        const dist = distance(system.home, body);
+        const fuel = fuelCost(dist, 1, mult.fuelEfficiency) * SCOUT_FUEL_MULT;
+        if (state.resources.volatiles < fuel) return false;
+        const etaMs = travelMs(dist, mult.travelSpeed);
+        set((s) => ({
+          resources: { ...s.resources, volatiles: s.resources.volatiles - fuel },
+          bodies: {
+            ...s.bodies,
+            [bodyId]: {
+              ...s.bodies[bodyId],
+              transits: [
+                ...s.bodies[bodyId].transits,
+                {
+                  id: nextTransitId++,
+                  from: 'home',
+                  to: bodyId,
+                  task: 'minerals',
+                  count: 1,
+                  etaMs,
+                  totalMs: etaMs,
+                  scout: true,
+                },
               ],
             },
           },
@@ -388,6 +432,7 @@ export const useGame = create<Store>()(
           manualClick: _m,
           buyProbe: _b,
           send: _s,
+          sendScout: _ss,
           recall: _r,
           reassign: _ra,
           autoAssign: _a,
