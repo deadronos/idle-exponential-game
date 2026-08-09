@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { generateSystem } from './generation';
-import { fuelCost, travelMs } from './formulas';
-import { useGame } from './state';
 import { MUTATION_IDS } from './content';
+import { generateSystem } from './generation';
+import { fuelCost, SCOUT_FUEL_MULT, travelMs } from './formulas';
+import { useGame } from './state';
 
 function system() {
   const s = useGame.getState();
@@ -115,5 +115,64 @@ describe('game store', () => {
     st.diaspora(MUTATION_IDS[0]);
     expect(useGame.getState().shards).toBe(before);
     expect(useGame.getState().run).toBe(0);
+  });
+
+  it('starts with only the home body discovered', () => {
+    const s = useGame.getState();
+    expect(s.bodies['home']?.discovered).toBe(true);
+    for (const id of Object.keys(s.bodies)) {
+      if (id === 'home') continue;
+      expect(s.bodies[id]?.discovered).toBe(false);
+    }
+  });
+
+  it('sendScout charges scout-rate fuel and creates a scout transit', () => {
+    const sys = system();
+    const target = sys.bodies[0];
+    const dist = Math.hypot(
+      Math.cos(target.orbitAngle) * target.orbitRadius - 140,
+      Math.sin(target.orbitAngle) * target.orbitRadius,
+    );
+    const fuel = fuelCost(dist, 1, 1) * SCOUT_FUEL_MULT;
+    useGame.setState({ probes: 2, resources: { minerals: 0, volatiles: fuel + 5, data: 0 } });
+
+    const ok = useGame.getState().sendScout(target.id);
+    expect(ok).toBe(true);
+
+    const s = useGame.getState();
+    expect(s.bodies[target.id].transits).toHaveLength(1);
+    expect(s.bodies[target.id].transits[0].scout).toBe(true);
+    expect(s.bodies[target.id].transits[0].count).toBe(1);
+    expect(s.bodies[target.id].transits[0].etaMs).toBeCloseTo(travelMs(dist, 1), 6);
+    expect(s.resources.volatiles).toBeCloseTo(5, 6);
+    // Probes aren't decremented at launch (they're in transit), but the
+    // probe is consumed when the scout arrives (covered in engine tests).
+    expect(s.probes).toBe(2);
+  });
+
+  it('sendScout refuses to launch without an idle probe or fuel', () => {
+    const sys = system();
+    const target = sys.bodies[0];
+    useGame.setState({ probes: 0, resources: { minerals: 0, volatiles: 1000, data: 0 } });
+    expect(useGame.getState().sendScout(target.id)).toBe(false);
+
+    useGame.setState({ probes: 5, resources: { minerals: 0, volatiles: 0, data: 0 } });
+    expect(useGame.getState().sendScout(target.id)).toBe(false);
+  });
+
+  it('sendScout refuses on an already-discovered body', () => {
+    const sys = system();
+    const target = sys.bodies[0];
+    useGame.setState({
+      probes: 3,
+      resources: { minerals: 0, volatiles: 1000, data: 0 },
+      bodies: {
+        ...useGame.getState().bodies,
+        [target.id]: { ...useGame.getState().bodies[target.id], discovered: true },
+      },
+    });
+    const before = useGame.getState().resources.volatiles;
+    expect(useGame.getState().sendScout(target.id)).toBe(false);
+    expect(useGame.getState().resources.volatiles).toBe(before);
   });
 });

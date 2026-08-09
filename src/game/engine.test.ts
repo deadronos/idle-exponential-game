@@ -176,4 +176,38 @@ describe('engine', () => {
     expect(save.lastTick).toBe(now);
     expect(save.resources.minerals).toBeCloseTo(report.gains.minerals, 6);
   });
+
+  it('auto-discovers a body when any probe arrives', () => {
+    const system = generateSystem(10, 0);
+    const target = system.bodies[0].id;
+    const save = makeSave(system, { probes: 5 });
+    save.bodies[target].discovered = false;
+    save.bodies[target].transits = [
+      { id: 1, from: 'home', to: target, task: 'minerals', count: 2, etaMs: 500, totalMs: 5000 },
+    ];
+
+    tick(save, system, 1000, 1000);
+
+    expect(save.bodies[target].discovered).toBe(true);
+    expect(save.bodies[target].working.minerals).toBe(2);
+    // Non-scout arrivals do not consume probes — they join the working pool.
+    expect(save.probes).toBe(5);
+  });
+
+  it('scout arrival reveals the body and consumes the probe', () => {
+    const system = generateSystem(11, 0);
+    const target = system.bodies[0].id;
+    const save = makeSave(system, { probes: 4 });
+    save.bodies[target].discovered = false;
+    save.bodies[target].transits = [
+      { id: 1, from: 'home', to: target, task: 'minerals', count: 1, etaMs: 500, totalMs: 5000, scout: true },
+    ];
+
+    tick(save, system, 1000, 1000);
+
+    expect(save.bodies[target].discovered).toBe(true);
+    expect(save.bodies[target].working.minerals).toBe(0);
+    expect(save.bodies[target].transits).toHaveLength(0);
+    expect(save.probes).toBe(3);
+  });
 });

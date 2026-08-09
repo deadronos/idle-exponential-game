@@ -21,6 +21,9 @@ export const BASE_RATE: Record<ResourceKey, number> = {
 };
 export const BUILD_TIME_BASE_MS = 5000;
 export const DIASPORA_THRESHOLD = 100_000;
+/** Scouts cost extra fuel on top of the outbound burn — they're a recon
+ *  probe variant, not a free ping. */
+export const SCOUT_FUEL_MULT = 1.5;
 
 interface OrbitPos {
   orbitRadius: number;

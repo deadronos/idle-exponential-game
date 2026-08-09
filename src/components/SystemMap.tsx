@@ -81,6 +81,63 @@ export default function SystemMap({ selectedId, onSelect, onSalvage }: Props) {
         const totalWorking =
           working.minerals + working.volatiles + working.data;
         const selected = selectedId === body.id;
+        const discovered = bodyStates[body.id]?.discovered ?? false;
+        if (!discovered) {
+          // Fog marker: dashed outline + ?, no real data leaks. Still
+          // clickable so the player can open the scan panel.
+          return (
+            <g
+              key={body.id}
+              className="cursor-pointer"
+              onClick={(e) => {
+                e.stopPropagation();
+                onSelect(body.id);
+              }}
+            >
+              <title>Undiscovered — send a scout or mining probe to reveal</title>
+              {selected && (
+                <circle
+                  cx={pos.x}
+                  cy={pos.y}
+                  r={body.size + 8}
+                  fill="none"
+                  stroke="#7df9ff"
+                  strokeWidth="2"
+                  strokeDasharray="4 4"
+                />
+              )}
+              <circle
+                cx={pos.x}
+                cy={pos.y}
+                r={body.size}
+                fill="none"
+                stroke="#3a4a6a"
+                strokeWidth={1.5}
+                strokeDasharray="3 3"
+              />
+              <text
+                x={pos.x}
+                y={pos.y + 5}
+                textAnchor="middle"
+                fontSize="16"
+                fill="#8a93b8"
+                style={{ pointerEvents: 'none' }}
+              >
+                ?
+              </text>
+              <text
+                x={pos.x}
+                y={pos.y + body.size + 16}
+                textAnchor="middle"
+                fontSize="11"
+                fill="#8a93b8"
+              >
+                Undiscovered
+              </text>
+              <TransitDots system={system} bodyStates={bodyStates} bodyId={body.id} />
+            </g>
+          );
+        }
         return (
           <g
             key={body.id}
@@ -125,7 +182,7 @@ export default function SystemMap({ selectedId, onSelect, onSalvage }: Props) {
       })}
 
       <text x={16} y={24} fill="#8a93b8" fontSize="11" className="pointer-events-none">
-        Click a body to inspect · click space to salvage
+        Click a body to inspect · click space to salvage · ? bodies are undiscovered
       </text>
     </svg>
   );

@@ -1,10 +1,10 @@
 import { useState } from 'react';
 import { BODY_MODIFIERS, BODY_TYPE_META } from '../game/generation';
-import { distance, fuelCost } from '../game/formulas';
+import { distance, fuelCost, SCOUT_FUEL_MULT, travelMs } from '../game/formulas';
 import { useGame } from '../game/state';
 import { useDerived } from '../hooks/useDerived';
 import type { TaskKey } from '../game/types';
-import { formatNumber, formatPercent, formatRate } from '../utils/number';
+import { formatDuration, formatNumber, formatPercent, formatRate } from '../utils/number';
 
 interface Props {
   bodyId: string | null;
@@ -17,8 +17,10 @@ export default function BodyPanel({ bodyId, onClose }: Props) {
   const { bodies, system, mult, idle } = useDerived();
   const resources = useGame((s) => s.resources);
   const send = useGame((s) => s.send);
+  const sendScout = useGame((s) => s.sendScout);
   const recall = useGame((s) => s.recall);
   const reassign = useGame((s) => s.reassign);
+  const discovered = useGame((s) => s.bodies[bodyId ?? '']?.discovered ?? false);
   const [reassignTarget, setReassignTarget] = useState<string>('');
   const [reassignTask, setReassignTask] = useState<TaskKey>('minerals');
 
@@ -32,6 +34,49 @@ export default function BodyPanel({ bodyId, onClose }: Props) {
 
   const smallBtn =
     'btn px-1.5 py-0.5 text-[10px]';
+
+  if (!discovered) {
+    const scoutFuel = fuelPerProbe * SCOUT_FUEL_MULT;
+    const scoutEta = travelMs(homeToBody, mult.travelSpeed);
+    const canScout = idle >= 1 && resources.volatiles >= scoutFuel;
+    const noProbe = idle < 1;
+    const noFuel = !noProbe && resources.volatiles < scoutFuel;
+    return (
+      <div className="absolute right-3 top-3 z-20 w-96 rounded-lg border border-border bg-panel/95 p-4 shadow-xl backdrop-blur">
+        <div className="mb-3 flex items-start justify-between gap-2">
+          <div>
+            <div className="text-sm font-semibold text-white">Undiscovered body</div>
+            <div className="text-[11px] text-muted">
+              Orbit {Math.round(body.orbitRadius)}px · signature unknown
+            </div>
+          </div>
+          <button className="btn px-2" onClick={onClose}>
+            Esc
+          </button>
+        </div>
+
+        <div className="mb-3 rounded border border-border bg-bg/40 p-3 text-[11px] leading-relaxed text-muted">
+          No sensor data on this body. Send a scout probe to reveal its
+          resources, type, and anomalies. The scout is consumed by the scan and
+          does not return. <span className="text-white">Tip:</span> any mining
+          probe sent here will also discover it on arrival, but you'll commit
+          before you know what's there.
+        </div>
+
+        <div className="mb-2 text-[11px] text-muted">
+          Cost: 1 probe · {formatNumber(scoutFuel)}V fuel · travel {formatDuration(scoutEta)}
+        </div>
+
+        <button
+          className="btn btn-primary w-full py-2"
+          disabled={!canScout}
+          onClick={() => sendScout(body.id)}
+        >
+          {noProbe ? 'No idle probe to send' : noFuel ? `Need ${formatNumber(scoutFuel)}V fuel` : 'Send scout'}
+        </button>
+      </div>
+    );
+  }
 
   return (
     <div className="absolute right-3 top-3 z-20 w-96 rounded-lg border border-border bg-panel/95 p-4 shadow-xl backdrop-blur">

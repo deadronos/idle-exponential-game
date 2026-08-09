@@ -73,7 +73,16 @@ export function advanceTransits(save: SaveShape, dtMs: number): void {
       }
     }
     for (const t of arrived) {
-      bs.working[t.task] += t.count;
+      if (t.scout) {
+        // Scout: reveal the body and consume the probes (no return, no
+        // working pool). The fog of war lifts on first contact.
+        bs.discovered = true;
+        save.probes = Math.max(0, save.probes - t.count);
+      } else {
+        bs.working[t.task] += t.count;
+        // Any probe arrival also reveals the body — discovery is automatic.
+        bs.discovered = true;
+      }
     }
     bs.transits = rest;
   }
