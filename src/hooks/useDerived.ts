@@ -10,6 +10,7 @@ import {
   diasporaPreview,
   extractionRate,
   hazardFactor,
+  probeLossPerMinute,
   remainingReserves,
 } from '../game/formulas';
 import { generateSystem } from '../game/generation';
@@ -32,6 +33,9 @@ export interface BodyDerived {
   remaining: Record<ResourceKey, number>;
   rates: Record<ResourceKey, number>;
   exhausted: boolean;
+  /** Expected probe loss per minute on this body, given current working
+   *  count, hazard, and research. 0 below the survival threshold. */
+  expectedLossPerMinute: number;
 }
 
 export interface DerivedState {
@@ -110,6 +114,11 @@ export function useDerived(): DerivedState {
           remaining,
           rates: bodyRates,
           exhausted: RESOURCES.every((res) => remaining[res] <= 0),
+          expectedLossPerMinute: probeLossPerMinute(
+            working.minerals + working.volatiles + working.data,
+            body.hazard,
+            mult.hazardResist,
+          ),
         };
       }),
     [system, snapshot.bodies, mult],

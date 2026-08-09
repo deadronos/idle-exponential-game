@@ -212,6 +212,9 @@ export interface SaveShape {
     probesBuilt: number;
     diasporas: number;
     startedAt: number;
+    /** Lifetime probes lost to hazard. Optional in v1 saves predating
+     *  probe survival — code reads via `?? 0`. */
+    probesLost?: number;
   };
   lastTick: number;
   lastSave: number;

@@ -99,6 +99,20 @@ export default function BodyPanel({ bodyId, onClose }: Props) {
         </div>
       )}
 
+      {derived.expectedLossPerMinute >= 1 && (
+        <div className="mb-2 rounded border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-[11px] text-amber-200">
+          Recall before disaster — losing{' '}
+          <span className="font-semibold text-white">
+            {formatNumber(derived.expectedLossPerMinute)} probes/min
+          </span>{' '}
+          to hazard {formatPercent(body.hazard)}
+          {mult.hazardResist > 0
+            ? ` (resistance ${formatPercent(mult.hazardResist)})`
+            : ''}
+          . Research more hazard resistance to slow the bleed.
+        </div>
+      )}
+
       <div className="mb-3 text-[11px] text-muted">
         {transitCount > 0 ? `${transitCount} probes in transit here` : 'No probes in transit'} · fuel per
         probe: {formatNumber(fuelPerProbe)}V

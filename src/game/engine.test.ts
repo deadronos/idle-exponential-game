@@ -6,8 +6,17 @@ import {
   tick,
   currentRates,
 } from './engine';
-import { computeMultipliers, extractionRate, hazardFactor } from './formulas';
+import {
+  applyProbeSurvival,
+  computeMultipliers,
+  extractionRate,
+  hazardFactor,
+} from './formulas';
 import { SAVE_VERSION, type SaveShape, type SystemDef } from './types';
+
+/** RNG that never rolls into a fractional probe loss, for tests that don't
+ *  care about survival. Probe-survival tests use their own RNG. */
+const noLossRng = () => 1;
 
 function makeSave(system: SystemDef, overrides: Partial<SaveShape> = {}): SaveShape {
   const bodies: SaveShape['bodies'] = {};
@@ -35,7 +44,7 @@ function makeSave(system: SystemDef, overrides: Partial<SaveShape> = {}): SaveSh
     activeModifiers: [],
     nextEventAt: 1e12,
     eventLog: [],
-    stats: { manualClicks: 0, probesBuilt: 0, diasporas: 0, startedAt: 0 },
+    stats: { manualClicks: 0, probesBuilt: 0, diasporas: 0, startedAt: 0, probesLost: 0 },
     lastTick: 0,
     lastSave: 0,
     ...overrides,
@@ -58,7 +67,7 @@ describe('engine', () => {
       hazardFactor(body.hazard, mult.hazardResist),
     );
 
-    tick(save, system, 1000, 1000);
+    tick(save, system, 1000, 1000, noLossRng);
 
     expect(save.resources.minerals).toBeCloseTo(rate, 6);
     expect(save.lifetime.minerals).toBeCloseTo(rate, 6);
@@ -73,7 +82,7 @@ describe('engine', () => {
     save.bodies[body.id].working.minerals = 100;
     save.bodies[body.id].consumed.minerals = body.reserves.minerals - 1;
 
-    tick(save, system, 1000, 1000);
+    tick(save, system, 1000, 1000, noLossRng);
 
     expect(save.resources.minerals).toBeCloseTo(1, 6);
     expect(save.bodies[body.id].consumed.minerals).toBeCloseTo(body.reserves.minerals, 6);
@@ -87,7 +96,7 @@ describe('engine', () => {
       { id: 1, from: 'home', to: target, task: 'volatiles', count: 3, etaMs: 500, totalMs: 5000 },
     ];
 
-    tick(save, system, 1000, 1000);
+    tick(save, system, 1000, 1000, noLossRng);
 
     expect(save.bodies[target].transits).toHaveLength(0);
     expect(save.bodies[target].working.volatiles).toBe(3);
@@ -101,7 +110,7 @@ describe('engine', () => {
       { id: 1, from: 'home', to: target, task: 'minerals', count: 1, etaMs: 5000, totalMs: 5000 },
     ];
 
-    tick(save, system, 1000, 1000);
+    tick(save, system, 1000, 1000, noLossRng);
 
     expect(save.bodies[target].transits[0].etaMs).toBe(4000);
     expect(save.bodies[target].working.minerals).toBe(0);
@@ -111,7 +120,7 @@ describe('engine', () => {
     const system = generateSystem(5, 0);
     const save = makeSave(system, { probes: 0, buildQueue: { count: 2, etaMs: 2000 } });
 
-    tick(save, system, 6000, 6000);
+    tick(save, system, 6000, 6000, noLossRng);
 
     expect(save.probes).toBe(1);
     expect(save.buildQueue.count).toBe(1);
@@ -127,7 +136,7 @@ describe('engine', () => {
       ],
     });
 
-    tick(save, system, 1000, 1000);
+    tick(save, system, 1000, 1000, noLossRng);
 
     expect(save.activeModifiers).toHaveLength(1);
     expect(save.activeModifiers[0].id).toBe('meteorShower');
@@ -186,7 +195,7 @@ describe('engine', () => {
       { id: 1, from: 'home', to: target, task: 'minerals', count: 2, etaMs: 500, totalMs: 5000 },
     ];
 
-    tick(save, system, 1000, 1000);
+    tick(save, system, 1000, 1000, noLossRng);
 
     expect(save.bodies[target].discovered).toBe(true);
     expect(save.bodies[target].working.minerals).toBe(2);
@@ -203,11 +212,90 @@ describe('engine', () => {
       { id: 1, from: 'home', to: target, task: 'minerals', count: 1, etaMs: 500, totalMs: 5000, scout: true },
     ];
 
-    tick(save, system, 1000, 1000);
+    tick(save, system, 1000, 1000, noLossRng);
 
     expect(save.bodies[target].discovered).toBe(true);
     expect(save.bodies[target].working.minerals).toBe(0);
     expect(save.bodies[target].transits).toHaveLength(0);
     expect(save.probes).toBe(3);
+  });
+
+  it('loses no probes on bodies at or below the survival threshold', () => {
+    const system = generateSystem(20, 0);
+    // Find a body with hazard <= 0.4 (typically a quietCore or similar).
+    const safe = system.bodies.find((b) => b.hazard <= 0.4) ?? system.bodies[0];
+    const save = makeSave(system);
+    save.bodies[safe.id].working.minerals = 50;
+
+    tick(save, system, 60_000, 1000, () => 0); // always roll extra loss
+
+    expect(save.bodies[safe.id].working.minerals).toBe(50);
+    expect(save.stats.probesLost).toBe(0);
+  });
+
+  it('rolls probe survival on hazardous bodies and drains the working pool', () => {
+    const system = generateSystem(21, 0);
+    const dangerous = system.bodies[0];
+    // Bump hazard directly so the test is independent of generation variance.
+    dangerous.hazard = 0.5;
+    const save = makeSave(system);
+    save.bodies[dangerous.id].working.minerals = 1000;
+
+    // 1000 probes at hazard 0.5 over 60s: expected ≈ 6 lost.
+    tick(save, system, 60_000, 1000, () => 1); // never extra fractional roll
+
+    expect(save.bodies[dangerous.id].working.minerals).toBeLessThan(1000);
+    expect(save.bodies[dangerous.id].working.minerals).toBeGreaterThan(990);
+    expect(save.stats.probesLost).toBeGreaterThan(0);
+    expect(save.stats.probesLost).toBeLessThan(15);
+  });
+
+  it('hazard resistance halves the per-tick death probability', () => {
+    // Drive applyProbeSurvival directly for an apples-to-apples comparison
+    // that doesn't depend on the generated system's exact hazard.
+    const a = applyProbeSurvival(10_000, 0.5, 0, 100, () => 1);
+    const b = applyProbeSurvival(10_000, 0.5, 0.5, 100, () => 1);
+    // a: 10_000 * (1 - 0.9999^100) ≈ 10_000 * 0.00995 ≈ 99.5
+    // b: 10_000 * (1 - 0.99995^100) ≈ 10_000 * 0.00499 ≈ 49.9
+    expect(a.lost).toBeGreaterThan(b.lost * 1.5);
+    expect(a.lost).toBeLessThan(b.lost * 2.5);
+  });
+
+  it('increments save.stats.probesLost and drains probes from the largest task first', () => {
+    const system = generateSystem(23, 0);
+    const dangerous = system.bodies[0];
+    dangerous.hazard = 0.85; // worst case
+    const save = makeSave(system);
+    save.bodies[dangerous.id].working.minerals = 5;
+    save.bodies[dangerous.id].working.volatiles = 3;
+    save.bodies[dangerous.id].working.data = 1;
+    const before = save.bodies[dangerous.id].working.minerals;
+
+    tick(save, system, 30_000, 1000, () => 1);
+
+    // At hazard 0.85, no resist, 9 probes total:
+    // 0.45 * 0.001 * 9 * 30 ≈ 0.1215 → floor=0, fractional=0.1215, rng=1 → no extra
+    // So lost=0 in this single tick. Use a much longer exposure to force loss.
+    // 9 probes × 0.45e-3 × 600s ≈ 2.43 → floor=2, no extra (rng=1) = 2
+    // Drain minerals first (largest), then... only 2, still minerals.
+    tick(save, system, 600_000, 2000, () => 1);
+    expect(save.stats.probesLost).toBeGreaterThan(0);
+    expect(save.bodies[dangerous.id].working.minerals).toBeLessThan(before);
+  });
+
+  it('offline progress applies probe survival to working pools', () => {
+    const system = generateSystem(24, 0);
+    const dangerous = system.bodies[0];
+    dangerous.hazard = 0.85;
+    const save = makeSave(system);
+    save.bodies[dangerous.id].working.minerals = 50;
+    const now = 10_000;
+    save.lastTick = now - 60 * 60 * 1000; // 1h offline
+
+    applyOfflineProgress(save, system, now);
+
+    // 50 × 0.45e-3 × 60s = 1.35 → floor=1, so at least one probe lost.
+    expect(save.stats.probesLost).toBeGreaterThan(0);
+    expect(save.bodies[dangerous.id].working.minerals).toBeLessThan(50);
   });
 });

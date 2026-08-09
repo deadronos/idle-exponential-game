@@ -17,6 +17,7 @@ export default function StatsPanel() {
       <Row label="Run" value={`#${s.run + 1}`} />
       <Row label="Probes" value={formatNumber(s.probes)} />
       <Row label="Probes built" value={formatNumber(s.stats.probesBuilt)} />
+      <Row label="Probes lost" value={formatNumber(s.stats.probesLost ?? 0)} />
       <Row label="Lifetime minerals" value={formatNumber(s.lifetime.minerals)} />
       <Row label="Lifetime volatiles" value={formatNumber(s.lifetime.volatiles)} />
       <Row label="Lifetime data" value={formatNumber(s.lifetime.data)} />

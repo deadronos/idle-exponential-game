@@ -7,6 +7,7 @@ import {
   computeMultipliers,
   extractionRate,
   hazardFactor,
+  applyProbeSurvival,
   remainingReserves,
 } from './formulas';
 import type {
@@ -46,11 +47,17 @@ export function currentRates(
 }
 
 /** One simulation step. Mutates the save in place. */
-export function tick(save: SaveShape, system: SystemDef, dtMs: number, now: number): void {
+export function tick(
+  save: SaveShape,
+  system: SystemDef,
+  dtMs: number,
+  now: number,
+  rng: () => number = Math.random,
+): void {
   if (dtMs <= 0) return;
   advanceTransits(save, dtMs);
   advanceBuildQueue(save, dtMs);
-  applyExtraction(save, system, dtMs);
+  applyExtraction(save, system, dtMs, rng);
   expireModifiers(save, now);
   if (save.nextEventAt <= now) {
     handleEvent(save, system, now);
@@ -101,13 +108,45 @@ export function advanceBuildQueue(save: SaveShape, dtMs: number): void {
   }
 }
 
-/** Extract resources, capped by each body's remaining reserves. */
-export function applyExtraction(save: SaveShape, system: SystemDef, dtMs: number): void {
+/** Extract resources, capped by each body's remaining reserves. Also rolls
+ *  per-tick probe survival on hazardous bodies. */
+export function applyExtraction(
+  save: SaveShape,
+  system: SystemDef,
+  dtMs: number,
+  rng: () => number = Math.random,
+): void {
   const mult = computeMultipliers(save);
   const dt = dtMs / 1000;
   for (const body of system.bodies) {
     const bs = save.bodies[body.id];
     if (!bs) continue;
+    const workingTotal =
+      bs.working.minerals + bs.working.volatiles + bs.working.data;
+    if (workingTotal > 0) {
+      const { lost } = applyProbeSurvival(
+        workingTotal,
+        body.hazard,
+        mult.hazardResist,
+        dt,
+        rng,
+      );
+      if (lost > 0) {
+        // Drain from the largest working task first; deterministic and
+        // predictable for the player (specialisation is risky).
+        let remaining = lost;
+        const tasks = RESOURCES
+          .map((res) => ({ res, n: bs.working[res] }))
+          .sort((a, b) => b.n - a.n);
+        for (const { res } of tasks) {
+          if (remaining <= 0) break;
+          const take = Math.min(bs.working[res], remaining);
+          bs.working[res] -= take;
+          remaining -= take;
+        }
+        save.stats.probesLost = (save.stats.probesLost ?? 0) + lost;
+      }
+    }
     const hf = hazardFactor(body.hazard, mult.hazardResist);
     for (const res of RESOURCES) {
       const n = bs.working[res];
@@ -181,7 +220,9 @@ export interface OfflineReport {
 /**
  * Apply offline progress (capped at 24h). Extraction is exact per-body
  * (respecting reserves); transits and the build queue advance; modifiers
- * expire by wall clock. New events are not generated while away.
+ * expire by wall clock. New events are not generated while away. Probe
+ * survival is applied with `Math.random` (no offline RNG) since the result
+ * is only a rough estimate of what would have happened.
  */
 export function applyOfflineProgress(
   save: SaveShape,

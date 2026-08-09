@@ -24,6 +24,13 @@ export const DIASPORA_THRESHOLD = 100_000;
 /** Scouts cost extra fuel on top of the outbound burn — they're a recon
  *  probe variant, not a free ping. */
 export const SCOUT_FUEL_MULT = 1.5;
+/** Hazard below this is a soft tax only. Above it, each working probe has a
+ *  per-second chance of being lost in the field. */
+export const HAZARD_SURVIVAL_THRESHOLD = 0.4;
+/** Per-probe per-second death probability at 1.0 hazard, scaled by
+ *  (hazard - threshold). 0.001 × 0.1 (excess at hazard 0.5) × 100 probes
+ *  ≈ 1 probe every ~100s, which matches the "couple of minutes" sketch. */
+export const HAZARD_SURVIVAL_COEFF = 0.001;
 
 interface OrbitPos {
   orbitRadius: number;
@@ -60,6 +67,55 @@ export function fuelCost(dist: number, count: number, fuelMult = 1): number {
 /** Effective extraction multiplier after hazard mitigation. */
 export function hazardFactor(hazard: number, resist: number): number {
   return 1 - hazard * (1 - Math.min(1, resist));
+}
+
+/** Per-probe per-second survival probability on a body. 1.0 below the
+ *  threshold (no loss), drops linearly with hazard above it. Hazard
+ *  resistance research directly reduces the death probability.
+ *
+ *  At hazard=0.5, resist=0: survive=0.9999 (≈1 loss per 100s per 100 probes).
+ *  At hazard=0.5, resist=0.5: survive=0.99995 (resistance halves the rate).
+ */
+export function probeSurvivalChance(hazard: number, resist: number): number {
+  const excess = Math.max(0, hazard - HAZARD_SURVIVAL_THRESHOLD);
+  return 1 - excess * HAZARD_SURVIVAL_COEFF * (1 - Math.min(1, resist));
+}
+
+/**
+ * Roll how many of `working` probes survive `dtSeconds` on a body with the
+ * given hazard and resistance. Uses the survival curve above and an
+ * injectable RNG so tests can pin the roll. Discrete losses are drawn with
+ * a deterministic floor + fractional check; `lost` is always `>= 0` and
+ * `<= working`.
+ */
+export function applyProbeSurvival(
+  working: number,
+  hazard: number,
+  resist: number,
+  dtSeconds: number,
+  rng: () => number = Math.random,
+): { survived: number; lost: number } {
+  if (working <= 0 || dtSeconds <= 0) return { survived: working, lost: 0 };
+  const chance = probeSurvivalChance(hazard, resist);
+  // P(any death for a given probe over dt) ≈ 1 - chance^dt
+  const pDeath = Math.max(0, Math.min(1, 1 - Math.pow(chance, dtSeconds)));
+  const expected = working * pDeath;
+  let lost = Math.floor(expected);
+  if (rng() < expected - lost) lost += 1;
+  lost = Math.min(working, lost);
+  return { survived: working - lost, lost };
+}
+
+/** Expected probes lost per minute, useful for UI warnings. */
+export function probeLossPerMinute(
+  working: number,
+  hazard: number,
+  resist: number,
+): number {
+  if (working <= 0) return 0;
+  const chance = probeSurvivalChance(hazard, resist);
+  const pDeathPerSec = 1 - chance;
+  return working * pDeathPerSec * 60;
 }
 
 /** Per-second extraction for `count` probes at a body. */
