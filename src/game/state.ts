@@ -74,7 +74,7 @@ function emptySave(seed = 1, run = 0): SaveShape {
     activeModifiers: [],
     nextEventAt: Date.now() + 120_000 + Math.floor(Math.random() * 180_000),
     eventLog: [],
-    stats: { manualClicks: 0, probesBuilt: 0, diasporas: 0, startedAt: Date.now() },
+    stats: { manualClicks: 0, probesBuilt: 0, diasporas: 0, startedAt: Date.now(), probesLost: 0 },
     lastTick: Date.now(),
     lastSave: Date.now(),
   };
