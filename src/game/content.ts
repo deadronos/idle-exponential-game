@@ -46,6 +46,13 @@ export const UPGRADES: Record<UpgradeId, UpgradeDef> = {
     cost: { minerals: 3500, volatiles: 1500, data: 150 },
     effect: { kind: 'buildSpeed', value: 1.25 },
   },
+  fuelDepotMk2: {
+    id: 'fuelDepotMk2',
+    name: 'Fuel Depot Mk II',
+    description: 'Raise the volatile storage cap to 100,000. The swarm stockpiles.',
+    cost: { minerals: 30000, volatiles: 5000, data: 250 },
+    effect: { kind: 'volatileCap', value: 100_000 },
+  },
 };
 
 export const UPGRADE_ORDER: UpgradeId[] = [
@@ -54,6 +61,7 @@ export const UPGRADE_ORDER: UpgradeId[] = [
   'deepVeins',
   'fusionCell',
   'assemblyLine',
+  'fuelDepotMk2',
 ];
 
 const metallurgy: ResearchDef[] = [
@@ -96,6 +104,16 @@ const metallurgy: ResearchDef[] = [
     cost: { minerals: 30000, volatiles: 6000 },
     requires: ['met.volatile', 'met.data'],
     effect: { kind: 'extractionMultiplier', target: 'minerals', value: 1.25 },
+  },
+  {
+    id: 'met.refinery',
+    branch: 'metallurgy',
+    tier: 3,
+    name: 'Mineral Refinery',
+    description: 'Unlock the refinery: convert 10 minerals into 1 volatile. Slow, expensive, always available.',
+    cost: { minerals: 50000, volatiles: 10000, data: 500 },
+    requires: ['met.superlattice'],
+    effect: { kind: 'unlockRefinery' },
   },
 ];
 

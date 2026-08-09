@@ -3,11 +3,13 @@
 
 import { EVENTS } from './content';
 import {
+  addVolatilesCapped,
   buildTimeMs,
   computeMultipliers,
   extractionRate,
   hazardFactor,
   applyProbeSurvival,
+  REFINE_BATCH_MS,
   remainingReserves,
 } from './formulas';
 import type {
@@ -57,6 +59,7 @@ export function tick(
   if (dtMs <= 0) return;
   advanceTransits(save, dtMs);
   advanceBuildQueue(save, dtMs);
+  advanceRefineQueue(save, dtMs);
   applyExtraction(save, system, dtMs, rng);
   expireModifiers(save, now);
   if (save.nextEventAt <= now) {
@@ -105,6 +108,28 @@ export function advanceBuildQueue(save: SaveShape, dtMs: number): void {
     q.count -= 1;
     save.probes += 1;
     q.etaMs += buildTimeMs(mult.buildSpeed);
+  }
+}
+
+/**
+ * Deliver queued refinery volatiles one unit at a time, every REFINE_BATCH_MS.
+ * Hops when the depot cap is full — paused until the player spends or
+ * upgrades the cap. Lifetime tracking is handled by addVolatilesCapped.
+ */
+export function advanceRefineQueue(save: SaveShape, dtMs: number): void {
+  const q = save.refineQueue;
+  if (!q || q.pending <= 0) return;
+  q.etaMs -= dtMs;
+  while (q.pending > 0 && q.etaMs <= 0) {
+    const delivered = addVolatilesCapped(save, 1);
+    if (delivered <= 0) {
+      // Depot full — pause delivery but keep the queue intact. The player
+      // has to spend or upgrade the cap to resume.
+      q.etaMs = 0;
+      return;
+    }
+    q.pending -= 1;
+    if (q.pending > 0) q.etaMs += REFINE_BATCH_MS;
   }
 }
 
@@ -183,9 +208,15 @@ export function handleEvent(
   if (ev.grant) {
     const rates = currentRates(save, system);
     const amount = rates[ev.grant.target] * ev.grant.secondsOfRate;
-    save.resources[ev.grant.target] += amount;
-    save.lifetime[ev.grant.target] += amount;
-    tone = 'good';
+    if (ev.grant.target === 'volatiles') {
+      // Volatile grants respect the depot cap; overflow is wasted.
+      const delivered = addVolatilesCapped(save, amount);
+      if (delivered < amount) tone = 'info';
+    } else {
+      save.resources[ev.grant.target] += amount;
+      save.lifetime[ev.grant.target] += amount;
+      tone = 'good';
+    }
   }
   if (ev.modifier) {
     const mod: ActiveModifier = {
@@ -252,6 +283,25 @@ export function applyOfflineProgress(
     q.count -= 1;
     save.probes += 1;
     q.etaMs = buildTimeMs(mult.buildSpeed);
+  }
+
+  // Drain the refinery queue over the offline window.
+  let refineT = capped;
+  const rq = save.refineQueue;
+  while (rq && rq.pending > 0 && refineT > 0) {
+    if (rq.etaMs > refineT) {
+      rq.etaMs -= refineT;
+      refineT = 0;
+      break;
+    }
+    refineT -= rq.etaMs;
+    const delivered = addVolatilesCapped(save, 1);
+    if (delivered <= 0) {
+      rq.etaMs = 0;
+      break;
+    }
+    rq.pending -= 1;
+    rq.etaMs = rq.pending > 0 ? REFINE_BATCH_MS : 0;
   }
 
   applyExtraction(save, system, capped);

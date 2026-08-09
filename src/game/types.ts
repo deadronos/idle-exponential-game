@@ -72,6 +72,14 @@ export interface BuildQueue {
   etaMs: number;
 }
 
+export interface RefineQueue {
+  /** Volatile units queued for delivery. Each delivered unit costs
+   *  REFINE_RATIO minerals (paid up front when the batch is queued). */
+  pending: number;
+  /** Milliseconds until the next batch of volatiles is delivered. */
+  etaMs: number;
+}
+
 // --- Progression content ----------------------------------------------------
 
 export type UpgradeId =
@@ -79,13 +87,15 @@ export type UpgradeId =
   | 'ionDrive'
   | 'deepVeins'
   | 'fusionCell'
-  | 'assemblyLine';
+  | 'assemblyLine'
+  | 'fuelDepotMk2';
 
 export type UpgradeEffect =
   | { kind: 'extractionMultiplier'; target: ResourceKey; value: number }
   | { kind: 'travelSpeed'; value: number }
   | { kind: 'fuelEfficiency'; value: number }
-  | { kind: 'buildSpeed'; value: number };
+  | { kind: 'buildSpeed'; value: number }
+  | { kind: 'volatileCap'; value: number };
 
 export interface UpgradeDef {
   id: UpgradeId;
@@ -104,7 +114,8 @@ export type ResearchEffect =
   | { kind: 'buildSpeed'; value: number }
   | { kind: 'hazardResist'; value: number }
   | { kind: 'globalExtraction'; value: number }
-  | { kind: 'unlockAutoAssign' };
+  | { kind: 'unlockAutoAssign' }
+  | { kind: 'unlockRefinery' };
 
 export interface ResearchDef {
   id: string;
@@ -187,6 +198,7 @@ export interface Multipliers {
   global: number;
   shardMult: number;
   autoAssign: boolean;
+  unlockRefinery: boolean;
 }
 
 // --- Save shape -------------------------------------------------------------
@@ -199,6 +211,11 @@ export interface SaveShape {
   lifetime: Record<ResourceKey, number>;
   probes: number;
   buildQueue: BuildQueue;
+  /** Volatile units paid for and waiting delivery from the refinery. */
+  refineQueue: RefineQueue;
+  /** Effective volatile depot cap. Defaults to DEFAULT_VOLATILE_CAP for
+   *  v1 saves predating the fuel-economy rework. */
+  volatileCap?: number;
   bodies: Record<string, BodyState>;
   upgrades: Record<UpgradeId, true | undefined>;
   research: Record<string, true>;

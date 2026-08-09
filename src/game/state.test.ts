@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { MUTATION_IDS } from './content';
 import { generateSystem } from './generation';
-import { fuelCost, SCOUT_FUEL_MULT, travelMs } from './formulas';
+import { distance, fuelCost, SCOUT_FUEL_MULT, travelMs } from './formulas';
 import { useGame } from './state';
 
 function system() {
@@ -174,5 +174,77 @@ describe('game store', () => {
     const before = useGame.getState().resources.volatiles;
     expect(useGame.getState().sendScout(target.id)).toBe(false);
     expect(useGame.getState().resources.volatiles).toBe(before);
+  });
+
+  it('refineVolatiles requires the research and charges 10 minerals per volatile', () => {
+    const st = useGame.getState();
+    useGame.setState({ resources: { minerals: 100, volatiles: 0, data: 0 } });
+    // No research: refused.
+    expect(useGame.getState().refineVolatiles(1)).toBe(false);
+    expect(useGame.getState().resources.minerals).toBe(100);
+
+    // With research: 3 volatiles cost 30 minerals and queue 3 batches.
+    useGame.setState({
+      research: { ...st.research, 'met.refinery': true },
+      resources: { minerals: 100, volatiles: 0, data: 0 },
+    });
+    expect(useGame.getState().refineVolatiles(3)).toBe(true);
+    const s = useGame.getState();
+    expect(s.resources.minerals).toBe(70);
+    expect(s.refineQueue.pending).toBe(3);
+    expect(s.refineQueue.etaMs).toBeGreaterThan(0);
+  });
+
+  it('refineVolatiles refuses to overdraw minerals', () => {
+    useGame.setState({
+      research: { 'met.refinery': true },
+      resources: { minerals: 5, volatiles: 0, data: 0 },
+    });
+    expect(useGame.getState().refineVolatiles(1)).toBe(false);
+    expect(useGame.getState().refineQueue.pending).toBe(0);
+  });
+
+  it('recall from a gas giant refunds a skim rebate of distance-fuel', () => {
+    const sys = system();
+    // Find a gas or ice body for the skim test.
+    const atmospheric =
+      sys.bodies.find((b) => b.type === 'gas' || b.type === 'ice') ?? sys.bodies[0];
+    // Force a known type for determinism.
+    atmospheric.type = 'gas';
+    const dist = distance(system().home, atmospheric);
+    const fuel = fuelCost(dist, 3, 1);
+    const expectedSkim = dist * 0.05 * 3 * 0.1; // 10% of distance-fuel
+    useGame.setState({
+      probes: 3,
+      resources: { minerals: 0, volatiles: 2000, data: 0 },
+      bodies: {
+        ...useGame.getState().bodies,
+        [atmospheric.id]: {
+          ...useGame.getState().bodies[atmospheric.id],
+          discovered: true,
+          working: { minerals: 3, volatiles: 0, data: 0 },
+        },
+      },
+    });
+    const before = useGame.getState().resources.volatiles;
+    useGame.getState().recall(atmospheric.id, 'minerals', 3);
+    const s = useGame.getState();
+    // Net cost: fuel - skim = fuel - expectedSkim.
+    expect(s.resources.volatiles).toBeCloseTo(before - fuel + expectedSkim, 6);
+  });
+
+  it('buying Fuel Depot Mk II raises the volatile cap to 100,000', () => {
+    const st = useGame.getState();
+    useGame.setState({
+      resources: { minerals: 1_000_000, volatiles: 100_000, data: 1000 },
+    });
+    expect(useGame.getState().volatileCap).toBe(5_000);
+    expect(useGame.getState().buyUpgrade('fuelDepotMk2')).toBe(true);
+    expect(useGame.getState().volatileCap).toBe(100_000);
+    expect(useGame.getState().upgrades['fuelDepotMk2']).toBe(true);
+    // Idempotent.
+    expect(useGame.getState().buyUpgrade('fuelDepotMk2')).toBe(false);
+    // unused to satisfy linter
+    void st;
   });
 });

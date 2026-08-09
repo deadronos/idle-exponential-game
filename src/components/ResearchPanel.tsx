@@ -25,6 +25,8 @@ function effectLabel(effect: ResearchEffect): string {
       return `+${Math.round((effect.value - 1) * 100)}% all extraction`;
     case 'unlockAutoAssign':
       return 'Unlocks auto-assign';
+    case 'unlockRefinery':
+      return 'Unlocks the mineral-to-volatile refinery';
   }
 }
 

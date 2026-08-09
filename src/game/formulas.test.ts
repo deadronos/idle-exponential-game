@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { generateSystem } from './generation';
 import {
+  addVolatilesCapped,
   computeMultipliers,
+  DEFAULT_VOLATILE_CAP,
   diasporaPreview,
   distance,
   extractionRate,
@@ -10,9 +12,11 @@ import {
   probeCost,
   remainingReserves,
   shardsFromLifetime,
+  skimRebate,
   travelMs,
+  volatileCap,
 } from './formulas';
-import { SAVE_VERSION, type SaveShape } from './types';
+import { SAVE_VERSION, type BodyDef, type SaveShape } from './types';
 
 function makeSave(overrides: Partial<SaveShape> = {}): SaveShape {
   return {
@@ -23,6 +27,8 @@ function makeSave(overrides: Partial<SaveShape> = {}): SaveShape {
     lifetime: { minerals: 0, volatiles: 0, data: 0 },
     probes: 2,
     buildQueue: { count: 0, etaMs: 0 },
+    refineQueue: { pending: 0, etaMs: 0 },
+    volatileCap: 5000,
     bodies: {},
     upgrades: {} as SaveShape['upgrades'],
     research: {},
@@ -31,7 +37,7 @@ function makeSave(overrides: Partial<SaveShape> = {}): SaveShape {
     activeModifiers: [],
     nextEventAt: 0,
     eventLog: [],
-    stats: { manualClicks: 0, probesBuilt: 0, diasporas: 0, startedAt: 0 },
+    stats: { manualClicks: 0, probesBuilt: 0, diasporas: 0, startedAt: 0, probesLost: 0 },
     lastTick: 0,
     lastSave: 0,
     ...overrides,
@@ -115,5 +121,47 @@ describe('formulas', () => {
     expect(preview.newShards).toBe(6);
     expect(preview.totalShards).toBe(6);
     expect(preview.nextMult).toBeCloseTo(Math.pow(1.5, 6), 6);
+  });
+
+  it('skims nothing from non-atmospheric bodies', () => {
+    const rocky: BodyDef = {
+      id: 'r', name: 'R', type: 'rocky',
+      orbitRadius: 200, orbitAngle: 0, size: 14, color: '',
+      reserves: { minerals: 0, volatiles: 0, data: 0 },
+      factors: { minerals: 1, volatiles: 0.25, data: 0.2 },
+      hazard: 0.1, modifier: null,
+    };
+    expect(skimRebate(rocky, 100, 5)).toBe(0);
+    expect(skimRebate(null, 100, 5)).toBe(0);
+    expect(skimRebate(rocky, 100, 0)).toBe(0);
+  });
+
+  it('skims 10% of distance-fuel from gas and ice bodies', () => {
+    const gas: BodyDef = {
+      id: 'g', name: 'G', type: 'gas',
+      orbitRadius: 200, orbitAngle: 0, size: 22, color: '',
+      reserves: { minerals: 0, volatiles: 0, data: 0 },
+      factors: { minerals: 0.1, volatiles: 1.6, data: 0.4 },
+      hazard: 0.1, modifier: null,
+    };
+    const ice: BodyDef = { ...gas, id: 'i', type: 'ice' };
+    // 5 probes, dist 100 → 5 * 100 * 0.05 * 0.1 = 2.5V back.
+    expect(skimRebate(gas, 100, 5)).toBeCloseTo(2.5, 6);
+    expect(skimRebate(ice, 100, 5)).toBeCloseTo(2.5, 6);
+    expect(skimRebate(gas, 200, 1)).toBeCloseTo(1.0, 6);
+  });
+
+  it('defaults the volatile cap to 5,000 for v1 saves', () => {
+    const save = makeSave();
+    expect(volatileCap(save)).toBe(DEFAULT_VOLATILE_CAP);
+    expect(volatileCap({ ...save, volatileCap: 100_000 })).toBe(100_000);
+    expect(volatileCap({ ...save, volatileCap: undefined })).toBe(DEFAULT_VOLATILE_CAP);
+  });
+
+  it('addVolatilesCapped clamps to the depot cap and credits lifetime', () => {
+    const save = makeSave({ resources: { minerals: 0, volatiles: 4900, data: 0 } });
+    addVolatilesCapped(save, 500);
+    expect(save.resources.volatiles).toBe(DEFAULT_VOLATILE_CAP);
+    expect(save.lifetime.volatiles).toBe(100); // 500 - 400 wasted
   });
 });
