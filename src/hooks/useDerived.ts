@@ -7,6 +7,7 @@ import { currentRates } from '../game/engine';
 import {
   buildTimeMs,
   computeMultipliers,
+  DEFAULT_VOLATILE_CAP,
   diasporaPreview,
   extractionRate,
   hazardFactor,
@@ -48,6 +49,11 @@ export interface DerivedState {
   bodies: BodyDerived[];
   buildQueue: { count: number; etaMs: number; perUnitMs: number };
   mutationNames: string[];
+  /** Effective volatile depot cap, with the v1 default applied for
+   *  legacy saves. */
+  volatileCap: number;
+  /** Refinery queue snapshot. Undefined for saves predating the rework. */
+  refineQueue: { pending: number; etaMs: number };
 }
 
 export function useDerived(): DerivedState {
@@ -58,6 +64,8 @@ export function useDerived(): DerivedState {
       resources: s.resources,
       probes: s.probes,
       buildQueue: s.buildQueue,
+      refineQueue: s.refineQueue,
+      volatileCap: s.volatileCap,
       bodies: s.bodies,
       upgrades: s.upgrades,
       research: s.research,
@@ -154,5 +162,7 @@ export function useDerived(): DerivedState {
       perUnitMs: buildTimeMs(mult.buildSpeed),
     },
     mutationNames,
+    volatileCap: snapshot.volatileCap ?? DEFAULT_VOLATILE_CAP,
+    refineQueue: snapshot.refineQueue ?? { pending: 0, etaMs: 0 },
   };
 }

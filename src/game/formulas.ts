@@ -5,6 +5,7 @@ import Decimal from 'decimal.js';
 import { MUTATIONS, RESEARCH, UPGRADES, UPGRADE_ORDER } from './content';
 import type {
   BodyDef,
+  BodyType,
   Multipliers,
   ResourceKey,
   SaveShape,
@@ -31,6 +32,18 @@ export const HAZARD_SURVIVAL_THRESHOLD = 0.4;
  *  (hazard - threshold). 0.001 × 0.1 (excess at hazard 0.5) × 100 probes
  *  ≈ 1 probe every ~100s, which matches the "couple of minutes" sketch. */
 export const HAZARD_SURVIVAL_COEFF = 0.001;
+/** Fraction of distance-fuel refunded when a batch departs an atmospheric
+ *  body (gas or ice). Keeps volatile-rich bodies as self-fueling hubs. */
+export const SKIM_FACTOR = 0.1;
+/** Bodies whose atmosphere can be skimmed for fuel on transit out. */
+export const SKIM_BODY_TYPES: readonly BodyType[] = ['gas', 'ice'];
+/** Volatiles stored at the Foundry before overflow. Upgradeable. */
+export const DEFAULT_VOLATILE_CAP = 5_000;
+/** Volatiles per batch delivered by the refinery. Conversion rate is fixed
+ *  at 10 minerals per 1 volatile, but delivery is throttled so the player
+ *  can't dump all minerals into one instant burst. */
+export const REFINE_BATCH_MS = 2_000;
+export const REFINE_RATIO = 10; // minerals per volatile
 
 interface OrbitPos {
   orbitRadius: number;
@@ -176,6 +189,7 @@ export function computeMultipliers(save: SaveShape): Multipliers {
     global: 1,
     shardMult: Math.pow(1.5, save.shards),
     autoAssign: false,
+    unlockRefinery: false,
   };
 
   for (const uid of UPGRADE_ORDER) {
@@ -219,7 +233,9 @@ function applyEffect(
     | { kind: 'buildSpeed'; value: number }
     | { kind: 'hazardResist'; value: number }
     | { kind: 'globalExtraction'; value: number }
-    | { kind: 'unlockAutoAssign' },
+    | { kind: 'unlockAutoAssign' }
+    | { kind: 'unlockRefinery' }
+    | { kind: 'volatileCap'; value: number },
 ): void {
   switch (effect.kind) {
     case 'extractionMultiplier':
@@ -243,6 +259,14 @@ function applyEffect(
     case 'unlockAutoAssign':
       mult.autoAssign = true;
       break;
+    case 'unlockRefinery':
+      mult.unlockRefinery = true;
+      break;
+    case 'volatileCap':
+      // Volatile cap is stored on the save (not as a multiplier); the
+      // store's buyUpgrade action reads this and writes save.volatileCap.
+      // applyEffect is a no-op here so computeMultipliers stays pure.
+      break;
   }
 }
 
@@ -261,4 +285,32 @@ export function diasporaPreview(save: SaveShape): {
     nextMult: Math.pow(1.5, total),
     ready: save.lifetime.minerals >= DIASPORA_THRESHOLD,
   };
+}
+
+/** Effective volatile depot cap. Defaults to 5,000 for v1 saves predating
+ *  the fuel-economy rework. */
+export function volatileCap(save: SaveShape): number {
+  return save.volatileCap ?? DEFAULT_VOLATILE_CAP;
+}
+
+/** Add volatiles to a save, capped by the depot. Returns the amount
+ *  actually added (post-cap) so callers can credit lifetime accordingly. */
+export function addVolatilesCapped(save: SaveShape, amount: number): number {
+  if (amount <= 0) return 0;
+  const cap = volatileCap(save);
+  const room = Math.max(0, cap - save.resources.volatiles);
+  const actual = Math.min(amount, room);
+  if (actual > 0) {
+    save.resources.volatiles += actual;
+    save.lifetime.volatiles += actual;
+  }
+  return actual;
+}
+
+/** Skim rebate for a batch of `count` probes traveling `dist` from a body
+ *  whose type is in SKIM_BODY_TYPES. Returns 0 for ineligible bodies. */
+export function skimRebate(body: BodyDef | null | undefined, dist: number, count: number): number {
+  if (!body || !SKIM_BODY_TYPES.includes(body.type)) return 0;
+  if (count <= 0 || dist <= 0) return 0;
+  return dist * FUEL_PER_PX * count * SKIM_FACTOR;
 }

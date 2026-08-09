@@ -9,11 +9,16 @@ import {
   buildTimeMs,
   computeMultipliers,
   diasporaPreview,
+  DEFAULT_VOLATILE_CAP,
   distance,
   fuelCost,
   probeCost,
+  REFINE_BATCH_MS,
+  REFINE_RATIO,
   SCOUT_FUEL_MULT,
+  skimRebate,
   travelMs,
+  volatileCap,
 } from './formulas';
 import { generateSystem } from './generation';
 import {
@@ -66,6 +71,8 @@ function emptySave(seed = 1, run = 0): SaveShape {
     lifetime: { minerals: 0, volatiles: 0, data: 0 },
     probes: 1,
     buildQueue: { count: 0, etaMs: 0 },
+    refineQueue: { pending: 0, etaMs: 0 },
+    volatileCap: DEFAULT_VOLATILE_CAP,
     bodies,
     upgrades: {} as SaveShape['upgrades'],
     research: {},
@@ -126,6 +133,7 @@ export interface Actions {
   autoAssign: () => boolean;
   buyUpgrade: (id: UpgradeId) => boolean;
   buyResearch: (id: string) => boolean;
+  refineVolatiles: (volatileCount: number) => boolean;
   diaspora: (mutationId: MutationId) => boolean;
   reset: () => void;
   importSave: (save: SaveShape) => void;
@@ -268,23 +276,30 @@ export const useGame = create<Store>()(
         const fuel = fuelCost(dist, actual, mult.fuelEfficiency);
         if (state.resources.volatiles < fuel) return false;
         const etaMs = travelMs(dist, mult.travelSpeed);
-        set((s) => ({
-          resources: { ...s.resources, volatiles: s.resources.volatiles - fuel },
-          bodies: {
-            ...s.bodies,
-            [bodyId]: {
-              ...s.bodies[bodyId],
-              working: {
-                ...s.bodies[bodyId].working,
-                [task]: s.bodies[bodyId].working[task] - actual,
+        // Atmospheric skim on departure (gas/ice only). Capped by the depot.
+        const skim = skimRebate(body, dist, actual);
+        set((s) => {
+          const newVols = s.resources.volatiles - fuel;
+          const cap = volatileCap(s);
+          const next = Math.min(cap, newVols + skim);
+          return {
+            resources: { ...s.resources, volatiles: next },
+            bodies: {
+              ...s.bodies,
+              [bodyId]: {
+                ...s.bodies[bodyId],
+                working: {
+                  ...s.bodies[bodyId].working,
+                  [task]: s.bodies[bodyId].working[task] - actual,
+                },
+                transits: [
+                  ...s.bodies[bodyId].transits,
+                  { id: nextTransitId++, from: bodyId, to: 'home', task, count: actual, etaMs, totalMs: etaMs },
+                ],
               },
-              transits: [
-                ...s.bodies[bodyId].transits,
-                { id: nextTransitId++, from: bodyId, to: 'home', task, count: actual, etaMs, totalMs: etaMs },
-              ],
             },
-          },
-        }));
+          };
+        });
         return true;
       },
 
@@ -303,26 +318,33 @@ export const useGame = create<Store>()(
         const fuel = fuelCost(dist, actual, mult.fuelEfficiency);
         if (state.resources.volatiles < fuel) return false;
         const etaMs = travelMs(dist, mult.travelSpeed);
-        set((s) => ({
-          resources: { ...s.resources, volatiles: s.resources.volatiles - fuel },
-          bodies: {
-            ...s.bodies,
-            [fromId]: {
-              ...s.bodies[fromId],
-              working: {
-                ...s.bodies[fromId].working,
-                [task]: s.bodies[fromId].working[task] - actual,
+        // Skim from the departing body; same as recall.
+        const skim = skimRebate(from, dist, actual);
+        set((s) => {
+          const newVols = s.resources.volatiles - fuel;
+          const cap = volatileCap(s);
+          const next = Math.min(cap, newVols + skim);
+          return {
+            resources: { ...s.resources, volatiles: next },
+            bodies: {
+              ...s.bodies,
+              [fromId]: {
+                ...s.bodies[fromId],
+                working: {
+                  ...s.bodies[fromId].working,
+                  [task]: s.bodies[fromId].working[task] - actual,
+                },
+              },
+              [toId]: {
+                ...s.bodies[toId],
+                transits: [
+                  ...s.bodies[toId].transits,
+                  { id: nextTransitId++, from: fromId, to: toId, task: newTask, count: actual, etaMs, totalMs: etaMs },
+                ],
               },
             },
-            [toId]: {
-              ...s.bodies[toId],
-              transits: [
-                ...s.bodies[toId].transits,
-                { id: nextTransitId++, from: fromId, to: toId, task: newTask, count: actual, etaMs, totalMs: etaMs },
-              ],
-            },
-          },
-        }));
+          };
+        });
         return true;
       },
 
@@ -361,11 +383,21 @@ export const useGame = create<Store>()(
         if (state.upgrades[id]) return false;
         const def = UPGRADES[id];
         if (!def || !canAfford(state.resources, def.cost)) return false;
-        set((s) => ({
-          resources: pay(s.resources, def.cost),
-          upgrades: { ...s.upgrades, [id]: true },
-          stats: { ...s.stats, probesBuilt: s.stats.probesBuilt },
-        }));
+        if (def.effect.kind === 'volatileCap') {
+          const newCap = def.effect.value;
+          set((s) => ({
+            resources: pay(s.resources, def.cost),
+            upgrades: { ...s.upgrades, [id]: true },
+            volatileCap: newCap,
+            stats: { ...s.stats, probesBuilt: s.stats.probesBuilt },
+          }));
+        } else {
+          set((s) => ({
+            resources: pay(s.resources, def.cost),
+            upgrades: { ...s.upgrades, [id]: true },
+            stats: { ...s.stats, probesBuilt: s.stats.probesBuilt },
+          }));
+        }
         return true;
       },
 
@@ -382,6 +414,26 @@ export const useGame = create<Store>()(
           resources: pay(s.resources, def.cost),
           research: { ...s.research, [id]: true },
         }));
+        return true;
+      },
+
+      refineVolatiles: (volatileCount) => {
+        const state = get();
+        if (volatileCount <= 0) return false;
+        if (!state.research['met.refinery']) return false;
+        const mineralCost = volatileCount * REFINE_RATIO;
+        if (state.resources.minerals < mineralCost) return false;
+        // No cap check on the queue itself — pending delivery is what's
+        // already paid for. The engine clamps to the depot when it grants.
+        set((s) => {
+          const q = { ...s.refineQueue };
+          q.pending += volatileCount;
+          if (q.etaMs <= 0) q.etaMs = REFINE_BATCH_MS;
+          return {
+            resources: { ...s.resources, minerals: s.resources.minerals - mineralCost },
+            refineQueue: q,
+          };
+        });
         return true;
       },
 

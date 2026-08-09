@@ -14,6 +14,8 @@ function effectLabel(
       return `-${Math.round((1 - effect.value) * 100)}% fuel use`;
     case 'buildSpeed':
       return `+${Math.round((effect.value - 1) * 100)}% build speed`;
+    case 'volatileCap':
+      return `Volatile depot cap → ${effect.value.toLocaleString()}`;
   }
 }
 

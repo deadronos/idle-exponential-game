@@ -36,6 +36,8 @@ function makeSave(system: SystemDef, overrides: Partial<SaveShape> = {}): SaveSh
     lifetime: { minerals: 0, volatiles: 0, data: 0 },
     probes: 0,
     buildQueue: { count: 0, etaMs: 0 },
+    refineQueue: { pending: 0, etaMs: 0 },
+    volatileCap: 5000,
     bodies,
     upgrades: {} as SaveShape['upgrades'],
     research: {},
@@ -297,5 +299,72 @@ describe('engine', () => {
     // 50 × 0.45e-3 × 60s = 1.35 → floor=1, so at least one probe lost.
     expect(save.stats.probesLost).toBeGreaterThan(0);
     expect(save.bodies[dangerous.id].working.minerals).toBeLessThan(50);
+  });
+
+  it('delivers queued refinery volatiles over time and credits lifetime', () => {
+    const system = generateSystem(30, 0);
+    const save = makeSave(system);
+    save.refineQueue = { pending: 3, etaMs: 2_000 };
+    save.resources = { minerals: 0, volatiles: 0, data: 0 };
+    save.lifetime = { minerals: 0, volatiles: 0, data: 0 };
+
+    // First 2s tick: delivers 1 volatile, queue has 2 left, etaMs set to 2_000.
+    tick(save, system, 2_000, 1000, () => 1);
+    expect(save.resources.volatiles).toBe(1);
+    expect(save.lifetime.volatiles).toBe(1);
+    expect(save.refineQueue.pending).toBe(2);
+
+    // Second 2s tick: delivers another, queue has 1 left.
+    tick(save, system, 2_000, 2000, () => 1);
+    expect(save.resources.volatiles).toBe(2);
+    expect(save.refineQueue.pending).toBe(1);
+
+    // Third 2s tick: delivers the last.
+    tick(save, system, 2_000, 3000, () => 1);
+    expect(save.resources.volatiles).toBe(3);
+    expect(save.refineQueue.pending).toBe(0);
+    expect(save.refineQueue.etaMs).toBe(0);
+  });
+
+  it('refinery pauses delivery when the depot is full', () => {
+    const system = generateSystem(31, 0);
+    const save = makeSave(system);
+    save.volatileCap = 2;
+    save.refineQueue = { pending: 3, etaMs: 2_000 };
+    save.resources = { minerals: 0, volatiles: 2, data: 0 };
+    save.lifetime = { minerals: 0, volatiles: 2, data: 0 };
+
+    tick(save, system, 2_000, 1000, () => 1);
+
+    // Cap full: no delivery, queue preserved for later.
+    expect(save.resources.volatiles).toBe(2);
+    expect(save.refineQueue.pending).toBe(3);
+    expect(save.refineQueue.etaMs).toBe(0);
+
+    // Player spends a volatile: next tick should deliver one (still 1 room).
+    save.resources.volatiles = 1;
+    tick(save, system, 2_000, 2000, () => 1);
+    expect(save.resources.volatiles).toBe(2);
+    expect(save.refineQueue.pending).toBe(2);
+  });
+
+  it('volatile grant events respect the depot cap', () => {
+    const system = generateSystem(32, 0);
+    const body = system.bodies[0];
+    const save = makeSave(system);
+    save.bodies[body.id].working.data = 1;
+    save.nextEventAt = 1000;
+    save.volatileCap = 1;
+    save.resources = { minerals: 0, volatiles: 1, data: 0 };
+
+    const stubRng = () => 0.9; // indexes into EVENTS[4] = rogueAI (modifier, not grant)
+    // Try a grant event instead: EVENTS[3] = fuelCache (grant volatiles).
+    const fuelCacheRng = () => 0.6; // EVENTS[3]
+    handleEvent(save, system, 1000, fuelCacheRng);
+    // Cap was already 1; grant of secondsOfRate=60 worth of volatiles is
+    // clamped to whatever room remains (zero in this case).
+    expect(save.resources.volatiles).toBe(1);
+    // void unused locals for linter
+    void stubRng;
   });
 });

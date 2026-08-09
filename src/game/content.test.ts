@@ -2,20 +2,20 @@ import { describe, expect, it } from 'vitest';
 import { EVENTS, MUTATIONS, MUTATION_IDS, RESEARCH, UPGRADES, UPGRADE_ORDER } from './content';
 
 describe('content catalogues', () => {
-  it('has five upgrades and every effect kind is valid', () => {
-    expect(UPGRADE_ORDER).toHaveLength(5);
+  it('has six upgrades and every effect kind is valid', () => {
+    expect(UPGRADE_ORDER).toHaveLength(6);
     for (const id of UPGRADE_ORDER) {
       expect(UPGRADES[id]).toBeDefined();
-      expect(['extractionMultiplier', 'travelSpeed', 'fuelEfficiency', 'buildSpeed']).toContain(
+      expect(['extractionMultiplier', 'travelSpeed', 'fuelEfficiency', 'buildSpeed', 'volatileCap']).toContain(
         UPGRADES[id].effect.kind,
       );
     }
   });
 
-  it('has twelve research nodes with resolvable prerequisites', () => {
-    expect(RESEARCH).toHaveLength(12);
+  it('has thirteen research nodes with resolvable prerequisites', () => {
+    expect(RESEARCH).toHaveLength(13);
     const ids = new Set(RESEARCH.map((r) => r.id));
-    expect(ids.size).toBe(12);
+    expect(ids.size).toBe(13);
     for (const r of RESEARCH) {
       for (const req of r.requires) {
         expect(ids.has(req)).toBe(true);
