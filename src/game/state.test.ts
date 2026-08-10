@@ -233,6 +233,34 @@ describe('game store', () => {
     expect(s.resources.volatiles).toBeCloseTo(before - fuel + expectedSkim, 6);
   });
 
+  it('recall from a rocky body charges full fuel with no skim rebate', () => {
+    // Locks in the tryLaunch contract: skim is only for gas/ice bodies, and
+    // the cap-clamp in recall is a no-op when skim is 0. Rocky bodies must
+    // pay the full distance-fuel.
+    const sys = system();
+    const rocky = sys.bodies.find((b) => b.type === 'rocky') ?? sys.bodies[0];
+    rocky.type = 'rocky';
+    const dist = distance(system().home, rocky);
+    const fuel = fuelCost(dist, 2, 1);
+    useGame.setState({
+      probes: 2,
+      resources: { minerals: 0, volatiles: fuel + 50, data: 0 },
+      bodies: {
+        ...useGame.getState().bodies,
+        [rocky.id]: {
+          ...useGame.getState().bodies[rocky.id],
+          discovered: true,
+          working: { minerals: 2, volatiles: 0, data: 0 },
+        },
+      },
+    });
+    const before = useGame.getState().resources.volatiles;
+    useGame.getState().recall(rocky.id, 'minerals', 2);
+    const s = useGame.getState();
+    // Full fuel charged, no rebate.
+    expect(s.resources.volatiles).toBeCloseTo(before - fuel, 6);
+  });
+
   it('buying Fuel Depot Mk II raises the volatile cap to 100,000', () => {
     const st = useGame.getState();
     useGame.setState({
