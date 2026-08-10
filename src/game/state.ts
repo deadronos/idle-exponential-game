@@ -23,12 +23,15 @@ import {
 import { generateSystem } from './generation';
 import {
   SAVE_VERSION,
+  type BodyDef,
   type BodyState,
   type MutationId,
+  type Multipliers,
   type ResourceKey,
   type SaveShape,
   type SystemDef,
   type TaskKey,
+  type TransitBatch,
   type UpgradeId,
 } from './types';
 
@@ -142,6 +145,78 @@ export interface Actions {
 
 export type Store = SaveShape & Actions;
 
+// --- Launch helper ----------------------------------------------------------
+// All four "move probes through space" actions (send / sendScout / recall /
+// reassign) used to be 90% the same: cap count by a source pool, look up
+// distance, charge fuel, package a TransitBatch, optionally skim, and apply.
+// `tryLaunch` is the single source of truth for that math; the actions just
+// pick a source pool + destination, check fuel affordability, and commit the
+// plan to the store.
+
+interface LaunchPlan {
+  /** Probes that will actually travel, `min(count, sourcePool.available)`. */
+  actual: number;
+  /** Volatiles burned by this launch, before skim. */
+  fuel: number;
+  /** Travel time in ms. */
+  etaMs: number;
+  /** Batch payload (no runtime `id`; the caller assigns one). */
+  batch: Omit<TransitBatch, 'id'>;
+  /** Volatiles refunded by atmospheric skim at the source body (0 for
+   *  outbound from home, 0 for ineligible bodies). Net fuel cost is
+   *  `fuel - skim`. */
+  skim: number;
+}
+
+interface LaunchOpts {
+  system: SystemDef;
+  from: BodyDef | 'home';
+  to: BodyDef | 'home';
+  task: TaskKey;
+  /** Desired number of probes. Capped by `sourcePool.available`. */
+  count: number;
+  /** Any object exposing an `available` count. Lets callers point at the
+   *  idle pool (`{ available: state.probes - deployedCount(state) }`) or a
+   *  body's working pool (`{ available: state.bodies[id].working[task] }`)
+   *  without tryLaunch needing to know which. */
+  sourcePool: { available: number };
+  mult: Pick<Multipliers, 'fuelEfficiency' | 'travelSpeed'>;
+  /** Extra fuel multiplier (e.g. SCOUT_FUEL_MULT). Defaults to 1. */
+  fuelMult?: number;
+  /** Mark this batch as a scout: reveals the destination on arrival and
+   *  consumes the probes instead of joining the working pool. */
+  scout?: boolean;
+}
+
+/**
+ * Plan a probe launch from A to B on task T. Returns `null` if no probes
+ * are available from the source pool — the caller still has to check fuel
+ * affordability against `state.resources.volatiles` before committing.
+ */
+function tryLaunch(opts: LaunchOpts): LaunchPlan | null {
+  const { system, from, to, task, count, sourcePool, mult } = opts;
+  const fuelMult = opts.fuelMult ?? 1;
+  const scout = opts.scout ?? false;
+  const actual = Math.min(count, sourcePool.available);
+  if (actual <= 0) return null;
+  const fromDef = from === 'home' ? system.home : from;
+  const toDef = to === 'home' ? system.home : to;
+  const dist = distance(fromDef, toDef);
+  const fuel = fuelCost(dist, actual, mult.fuelEfficiency) * fuelMult;
+  const etaMs = travelMs(dist, mult.travelSpeed);
+  const skim = from === 'home' ? 0 : skimRebate(fromDef, dist, actual);
+  const batch: Omit<TransitBatch, 'id'> = {
+    from: fromDef.id,
+    to: toDef.id,
+    task,
+    count: actual,
+    etaMs,
+    totalMs: etaMs,
+  };
+  if (scout) batch.scout = true;
+  return { actual, fuel, etaMs, batch, skim };
+}
+
 const fallbackStorage = {
   getItem: () => null,
   setItem: () => undefined,
@@ -197,23 +272,27 @@ export const useGame = create<Store>()(
         const system = getSystem(state.seed, state.run);
         const body = system.bodies.find((b) => b.id === bodyId);
         if (!body) return false;
-        const idle = state.probes - deployedCount(state);
-        const actual = Math.min(count, idle);
-        if (actual <= 0) return false;
         const mult = computeMultipliers(state);
-        const dist = distance(system.home, body);
-        const fuel = fuelCost(dist, actual, mult.fuelEfficiency);
-        if (state.resources.volatiles < fuel) return false;
-        const etaMs = travelMs(dist, mult.travelSpeed);
+        const plan = tryLaunch({
+          system,
+          from: 'home',
+          to: body,
+          task,
+          count,
+          sourcePool: { available: state.probes - deployedCount(state) },
+          mult,
+        });
+        if (!plan) return false;
+        if (state.resources.volatiles < plan.fuel) return false;
         set((s) => ({
-          resources: { ...s.resources, volatiles: s.resources.volatiles - fuel },
+          resources: { ...s.resources, volatiles: s.resources.volatiles - plan.fuel },
           bodies: {
             ...s.bodies,
             [bodyId]: {
               ...s.bodies[bodyId],
               transits: [
                 ...s.bodies[bodyId].transits,
-                { id: nextTransitId++, from: 'home', to: bodyId, task, count: actual, etaMs, totalMs: etaMs },
+                { ...plan.batch, id: nextTransitId++ },
               ],
             },
           },
@@ -230,31 +309,29 @@ export const useGame = create<Store>()(
         // Already discovered: scouting again is a no-op (return false so the
         // UI can disable the button), but don't take fuel.
         if (state.bodies[bodyId]?.discovered) return false;
-        const idle = state.probes - deployedCount(state);
-        if (idle < 1) return false;
         const mult = computeMultipliers(state);
-        const dist = distance(system.home, body);
-        const fuel = fuelCost(dist, 1, mult.fuelEfficiency) * SCOUT_FUEL_MULT;
-        if (state.resources.volatiles < fuel) return false;
-        const etaMs = travelMs(dist, mult.travelSpeed);
+        const plan = tryLaunch({
+          system,
+          from: 'home',
+          to: body,
+          task: 'minerals',
+          count: 1,
+          sourcePool: { available: state.probes - deployedCount(state) },
+          mult,
+          fuelMult: SCOUT_FUEL_MULT,
+          scout: true,
+        });
+        if (!plan) return false;
+        if (state.resources.volatiles < plan.fuel) return false;
         set((s) => ({
-          resources: { ...s.resources, volatiles: s.resources.volatiles - fuel },
+          resources: { ...s.resources, volatiles: s.resources.volatiles - plan.fuel },
           bodies: {
             ...s.bodies,
             [bodyId]: {
               ...s.bodies[bodyId],
               transits: [
                 ...s.bodies[bodyId].transits,
-                {
-                  id: nextTransitId++,
-                  from: 'home',
-                  to: bodyId,
-                  task: 'minerals',
-                  count: 1,
-                  etaMs,
-                  totalMs: etaMs,
-                  scout: true,
-                },
+                { ...plan.batch, id: nextTransitId++ },
               ],
             },
           },
@@ -268,20 +345,22 @@ export const useGame = create<Store>()(
         const system = getSystem(state.seed, state.run);
         const body = system.bodies.find((b) => b.id === bodyId);
         if (!body) return false;
-        const available = state.bodies[bodyId].working[task];
-        const actual = Math.min(count, available);
-        if (actual <= 0) return false;
         const mult = computeMultipliers(state);
-        const dist = distance(body, system.home);
-        const fuel = fuelCost(dist, actual, mult.fuelEfficiency);
-        if (state.resources.volatiles < fuel) return false;
-        const etaMs = travelMs(dist, mult.travelSpeed);
-        // Atmospheric skim on departure (gas/ice only). Capped by the depot.
-        const skim = skimRebate(body, dist, actual);
+        const plan = tryLaunch({
+          system,
+          from: body,
+          to: 'home',
+          task,
+          count,
+          sourcePool: { available: state.bodies[bodyId].working[task] },
+          mult,
+        });
+        if (!plan) return false;
+        if (state.resources.volatiles < plan.fuel) return false;
         set((s) => {
-          const newVols = s.resources.volatiles - fuel;
+          // Atmospheric skim on departure (gas/ice only). Capped by the depot.
           const cap = volatileCap(s);
-          const next = Math.min(cap, newVols + skim);
+          const next = Math.min(cap, s.resources.volatiles - plan.fuel + plan.skim);
           return {
             resources: { ...s.resources, volatiles: next },
             bodies: {
@@ -290,11 +369,11 @@ export const useGame = create<Store>()(
                 ...s.bodies[bodyId],
                 working: {
                   ...s.bodies[bodyId].working,
-                  [task]: s.bodies[bodyId].working[task] - actual,
+                  [task]: s.bodies[bodyId].working[task] - plan.actual,
                 },
                 transits: [
                   ...s.bodies[bodyId].transits,
-                  { id: nextTransitId++, from: bodyId, to: 'home', task, count: actual, etaMs, totalMs: etaMs },
+                  { ...plan.batch, id: nextTransitId++ },
                 ],
               },
             },
@@ -310,20 +389,22 @@ export const useGame = create<Store>()(
         const from = system.bodies.find((b) => b.id === fromId);
         const to = system.bodies.find((b) => b.id === toId);
         if (!from || !to) return false;
-        const available = state.bodies[fromId].working[task];
-        const actual = Math.min(count, available);
-        if (actual <= 0) return false;
         const mult = computeMultipliers(state);
-        const dist = distance(from, to);
-        const fuel = fuelCost(dist, actual, mult.fuelEfficiency);
-        if (state.resources.volatiles < fuel) return false;
-        const etaMs = travelMs(dist, mult.travelSpeed);
-        // Skim from the departing body; same as recall.
-        const skim = skimRebate(from, dist, actual);
+        const plan = tryLaunch({
+          system,
+          from,
+          to,
+          task: newTask,
+          count,
+          sourcePool: { available: state.bodies[fromId].working[task] },
+          mult,
+        });
+        if (!plan) return false;
+        if (state.resources.volatiles < plan.fuel) return false;
         set((s) => {
-          const newVols = s.resources.volatiles - fuel;
+          // Skim from the departing body; same as recall.
           const cap = volatileCap(s);
-          const next = Math.min(cap, newVols + skim);
+          const next = Math.min(cap, s.resources.volatiles - plan.fuel + plan.skim);
           return {
             resources: { ...s.resources, volatiles: next },
             bodies: {
@@ -332,14 +413,14 @@ export const useGame = create<Store>()(
                 ...s.bodies[fromId],
                 working: {
                   ...s.bodies[fromId].working,
-                  [task]: s.bodies[fromId].working[task] - actual,
+                  [task]: s.bodies[fromId].working[task] - plan.actual,
                 },
               },
               [toId]: {
                 ...s.bodies[toId],
                 transits: [
                   ...s.bodies[toId].transits,
-                  { id: nextTransitId++, from: fromId, to: toId, task: newTask, count: actual, etaMs, totalMs: etaMs },
+                  { ...plan.batch, id: nextTransitId++ },
                 ],
               },
             },
