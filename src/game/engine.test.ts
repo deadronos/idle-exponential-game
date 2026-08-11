@@ -12,52 +12,17 @@ import {
   extractionRate,
   hazardFactor,
 } from './formulas';
-import { SAVE_VERSION, type SaveShape, type SystemDef } from './types';
+import { makeSave } from '../test/saveFactory';
 
 /** RNG that never rolls into a fractional probe loss, for tests that don't
  *  care about survival. Probe-survival tests use their own RNG. */
 const noLossRng = () => 1;
 
-function makeSave(system: SystemDef, overrides: Partial<SaveShape> = {}): SaveShape {
-  const bodies: SaveShape['bodies'] = {};
-  for (const b of [system.home, ...system.bodies]) {
-    bodies[b.id] = {
-      discovered: true,
-      consumed: { minerals: 0, volatiles: 0, data: 0 },
-      working: { minerals: 0, volatiles: 0, data: 0 },
-      transits: [],
-    };
-  }
-  return {
-    version: SAVE_VERSION,
-    seed: system.seed,
-    run: system.run,
-    resources: { minerals: 0, volatiles: 0, data: 0 },
-    lifetime: { minerals: 0, volatiles: 0, data: 0 },
-    probes: 0,
-    buildQueue: { count: 0, etaMs: 0 },
-    refineQueue: { pending: 0, etaMs: 0 },
-    volatileCap: 5000,
-    bodies,
-    upgrades: {} as SaveShape['upgrades'],
-    research: {},
-    mutations: [],
-    shards: 0,
-    activeModifiers: [],
-    nextEventAt: 1e12,
-    eventLog: [],
-    stats: { manualClicks: 0, probesBuilt: 0, diasporas: 0, startedAt: 0, probesLost: 0 },
-    lastTick: 0,
-    lastSave: 0,
-    ...overrides,
-  };
-}
-
 describe('engine', () => {
   it('adds extraction to resources and drains reserves, capped at remaining', () => {
     const system = generateSystem(1, 0);
     const body = system.bodies[0];
-    const save = makeSave(system);
+    const save = makeSave({}, system);
     save.bodies[body.id].working.minerals = 2;
 
     const mult = computeMultipliers(save);
@@ -80,7 +45,7 @@ describe('engine', () => {
   it('caps extraction when a body is nearly exhausted', () => {
     const system = generateSystem(2, 0);
     const body = system.bodies[0];
-    const save = makeSave(system);
+    const save = makeSave({}, system);
     save.bodies[body.id].working.minerals = 100;
     save.bodies[body.id].consumed.minerals = body.reserves.minerals - 1;
 
@@ -93,7 +58,7 @@ describe('engine', () => {
   it('moves arrived transit batches into the working pool', () => {
     const system = generateSystem(3, 0);
     const target = system.bodies[0].id;
-    const save = makeSave(system);
+    const save = makeSave({}, system);
     save.bodies[target].transits = [
       { id: 1, from: 'home', to: target, task: 'volatiles', count: 3, etaMs: 500, totalMs: 5000 },
     ];
@@ -107,7 +72,7 @@ describe('engine', () => {
   it('keeps in-flight transit batches with reduced eta', () => {
     const system = generateSystem(4, 0);
     const target = system.bodies[0].id;
-    const save = makeSave(system);
+    const save = makeSave({}, system);
     save.bodies[target].transits = [
       { id: 1, from: 'home', to: target, task: 'minerals', count: 1, etaMs: 5000, totalMs: 5000 },
     ];
@@ -120,7 +85,7 @@ describe('engine', () => {
 
   it('completes probes from the build queue over time', () => {
     const system = generateSystem(5, 0);
-    const save = makeSave(system, { probes: 0, buildQueue: { count: 2, etaMs: 2000 } });
+    const save = makeSave({ probes: 0, buildQueue: { count: 2, etaMs: 2000 } }, system);
 
     tick(save, system, 6000, 6000, noLossRng);
 
@@ -131,12 +96,12 @@ describe('engine', () => {
 
   it('expires timed modifiers whose time has passed', () => {
     const system = generateSystem(6, 0);
-    const save = makeSave(system, {
+    const save = makeSave({
       activeModifiers: [
         { id: 'solarFlare', kind: 'travelSpeed', value: 0.5, expiresAt: 999 },
         { id: 'meteorShower', kind: 'extraction', target: 'minerals', value: 1.5, expiresAt: 1001 },
       ],
-    });
+    }, system);
 
     tick(save, system, 1000, 1000, noLossRng);
 
@@ -147,7 +112,7 @@ describe('engine', () => {
   it('handles grant events and schedules the next one', () => {
     const system = generateSystem(7, 0);
     const derelict = system.bodies.find((b) => b.factors.data >= 1.5) ?? system.bodies[0];
-    const save = makeSave(system);
+    const save = makeSave({}, system);
     save.bodies[derelict.id].working.data = 1;
     save.nextEventAt = 1000;
 
@@ -162,7 +127,7 @@ describe('engine', () => {
 
   it('handles timed modifier events', () => {
     const system = generateSystem(8, 0);
-    const save = makeSave(system, { nextEventAt: 1000 });
+    const save = makeSave({ nextEventAt: 1000 }, system);
 
     handleEvent(save, system, 1000, () => 0); // EVENTS[0] = solarFlare
 
@@ -175,7 +140,7 @@ describe('engine', () => {
     const system = generateSystem(9, 0);
     const body = system.bodies[0];
     const now = 100_000;
-    const save = makeSave(system);
+    const save = makeSave({}, system);
     save.bodies[body.id].working.minerals = 2;
     save.lastTick = now - 25 * 3600 * 1000;
 
@@ -191,7 +156,7 @@ describe('engine', () => {
   it('auto-discovers a body when any probe arrives', () => {
     const system = generateSystem(10, 0);
     const target = system.bodies[0].id;
-    const save = makeSave(system, { probes: 5 });
+    const save = makeSave({ probes: 5 }, system);
     save.bodies[target].discovered = false;
     save.bodies[target].transits = [
       { id: 1, from: 'home', to: target, task: 'minerals', count: 2, etaMs: 500, totalMs: 5000 },
@@ -208,7 +173,7 @@ describe('engine', () => {
   it('scout arrival reveals the body and consumes the probe', () => {
     const system = generateSystem(11, 0);
     const target = system.bodies[0].id;
-    const save = makeSave(system, { probes: 4 });
+    const save = makeSave({ probes: 4 }, system);
     save.bodies[target].discovered = false;
     save.bodies[target].transits = [
       { id: 1, from: 'home', to: target, task: 'minerals', count: 1, etaMs: 500, totalMs: 5000, scout: true },
@@ -226,7 +191,7 @@ describe('engine', () => {
     const system = generateSystem(20, 0);
     // Find a body with hazard <= 0.4 (typically a quietCore or similar).
     const safe = system.bodies.find((b) => b.hazard <= 0.4) ?? system.bodies[0];
-    const save = makeSave(system);
+    const save = makeSave({}, system);
     save.bodies[safe.id].working.minerals = 50;
 
     tick(save, system, 60_000, 1000, () => 0); // always roll extra loss
@@ -240,7 +205,7 @@ describe('engine', () => {
     const dangerous = system.bodies[0];
     // Bump hazard directly so the test is independent of generation variance.
     dangerous.hazard = 0.5;
-    const save = makeSave(system);
+    const save = makeSave({}, system);
     save.bodies[dangerous.id].working.minerals = 1000;
 
     // 1000 probes at hazard 0.5 over 60s: expected ≈ 6 lost.
@@ -267,7 +232,7 @@ describe('engine', () => {
     const system = generateSystem(23, 0);
     const dangerous = system.bodies[0];
     dangerous.hazard = 0.85; // worst case
-    const save = makeSave(system);
+    const save = makeSave({}, system);
     save.bodies[dangerous.id].working.minerals = 5;
     save.bodies[dangerous.id].working.volatiles = 3;
     save.bodies[dangerous.id].working.data = 1;
@@ -289,7 +254,7 @@ describe('engine', () => {
     const system = generateSystem(24, 0);
     const dangerous = system.bodies[0];
     dangerous.hazard = 0.85;
-    const save = makeSave(system);
+    const save = makeSave({}, system);
     save.bodies[dangerous.id].working.minerals = 50;
     const now = 10_000;
     save.lastTick = now - 60 * 60 * 1000; // 1h offline
@@ -303,7 +268,7 @@ describe('engine', () => {
 
   it('delivers queued refinery volatiles over time and credits lifetime', () => {
     const system = generateSystem(30, 0);
-    const save = makeSave(system);
+    const save = makeSave({}, system);
     save.refineQueue = { pending: 3, etaMs: 2_000 };
     save.resources = { minerals: 0, volatiles: 0, data: 0 };
     save.lifetime = { minerals: 0, volatiles: 0, data: 0 };
@@ -328,7 +293,7 @@ describe('engine', () => {
 
   it('refinery pauses delivery when the depot is full', () => {
     const system = generateSystem(31, 0);
-    const save = makeSave(system);
+    const save = makeSave({}, system);
     save.volatileCap = 2;
     save.refineQueue = { pending: 3, etaMs: 2_000 };
     save.resources = { minerals: 0, volatiles: 2, data: 0 };
@@ -351,7 +316,7 @@ describe('engine', () => {
   it('volatile grant events respect the depot cap', () => {
     const system = generateSystem(32, 0);
     const body = system.bodies[0];
-    const save = makeSave(system);
+    const save = makeSave({}, system);
     save.bodies[body.id].working.data = 1;
     save.nextEventAt = 1000;
     save.volatileCap = 1;

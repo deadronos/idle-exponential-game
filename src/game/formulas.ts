@@ -6,6 +6,7 @@ import { MUTATIONS, RESEARCH, UPGRADES, UPGRADE_ORDER } from './content';
 import type {
   BodyDef,
   BodyType,
+  GameSnapshot,
   Multipliers,
   ResourceKey,
   SaveShape,
@@ -178,7 +179,7 @@ export function shardsFromLifetime(lifetimeMinerals: number): number {
 }
 
 /** Fold every persistent source into one multiplier bundle. */
-export function computeMultipliers(save: SaveShape): Multipliers {
+export function computeMultipliers(save: GameSnapshot): Multipliers {
   const mult: Multipliers = {
     extraction: { minerals: 1, volatiles: 1, data: 1 },
     travelSpeed: 1,
@@ -271,7 +272,7 @@ function applyEffect(
 }
 
 /** Preview what a diaspora reset would yield without committing. */
-export function diasporaPreview(save: SaveShape): {
+export function diasporaPreview(save: GameSnapshot): {
   newShards: number;
   totalShards: number;
   nextMult: number;

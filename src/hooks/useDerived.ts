@@ -57,22 +57,27 @@ export interface DerivedState {
 }
 
 export function useDerived(): DerivedState {
+  // Single shallow subscription grabs everything the math layer needs
+  // (the 10 GameSnapshot fields) plus the four display-only fields
+  // (seed/run for system gen, refineQueue + volatileCap for the depot UI).
+  // The math layer accepts the wider object via structural typing — the
+  // snapshot already has every GameSnapshot field, so no cast is needed.
   const snapshot = useGame(
     useShallow((s: SaveShape) => ({
-      seed: s.seed,
-      run: s.run,
       resources: s.resources,
+      lifetime: s.lifetime,
       probes: s.probes,
       buildQueue: s.buildQueue,
-      refineQueue: s.refineQueue,
-      volatileCap: s.volatileCap,
       bodies: s.bodies,
       upgrades: s.upgrades,
       research: s.research,
       mutations: s.mutations,
       shards: s.shards,
       activeModifiers: s.activeModifiers,
-      lifetime: s.lifetime,
+      seed: s.seed,
+      run: s.run,
+      refineQueue: s.refineQueue,
+      volatileCap: s.volatileCap,
     })),
   );
 
@@ -81,19 +86,9 @@ export function useDerived(): DerivedState {
     [snapshot.seed, snapshot.run],
   );
 
-  const saveLike = {
-    ...snapshot,
-    version: 0,
-    lastTick: 0,
-    lastSave: 0,
-    nextEventAt: 0,
-    eventLog: [],
-    stats: { manualClicks: 0, probesBuilt: 0, diasporas: 0, startedAt: 0 },
-  } as unknown as SaveShape;
-
-  const mult = useMemo(() => computeMultipliers(saveLike), [snapshot]);
-  const rates = useMemo(() => currentRates(saveLike, system), [snapshot, system]);
-  const prestige = useMemo(() => diasporaPreview(saveLike), [snapshot.lifetime, snapshot.shards]);
+  const mult = useMemo(() => computeMultipliers(snapshot), [snapshot]);
+  const rates = useMemo(() => currentRates(snapshot, system), [snapshot, system]);
+  const prestige = useMemo(() => diasporaPreview(snapshot), [snapshot.lifetime, snapshot.shards]);
 
   const bodies: BodyDerived[] = useMemo(
     () =>

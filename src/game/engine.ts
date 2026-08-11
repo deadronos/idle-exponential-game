@@ -15,6 +15,7 @@ import {
 import type {
   ActiveModifier,
   EventLogEntry,
+  GameSnapshot,
   ResourceKey,
   SaveShape,
   SystemDef,
@@ -32,7 +33,7 @@ let eventIdCounter = 1;
 
 /** Total per-second extraction across all bodies. */
 export function currentRates(
-  save: SaveShape,
+  save: GameSnapshot,
   system: SystemDef,
 ): Record<ResourceKey, number> {
   const mult = computeMultipliers(save);

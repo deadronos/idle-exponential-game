@@ -186,6 +186,32 @@ export interface EventLogEntry {
   tone: 'info' | 'good' | 'bad';
 }
 
+// --- Snapshot (math layer's view of the game) ------------------------------
+
+/**
+ * Read-only projection of the game state that the math layer needs. Decouples
+ * pure formulas/engine functions from the persistence shape (SaveShape) so
+ * they can be unit-tested with a structurally narrower object, and so a
+ * future save format can evolve without touching the math.
+ *
+ * Anything the math layer reads should be on here. Persistence-only fields
+ * (version, lastTick, lastSave, nextEventAt, eventLog, stats, refineQueue,
+ * volatileCap) deliberately do NOT appear — if a function needs one, it
+ * probably belongs in the store, not the math.
+ */
+export interface GameSnapshot {
+  resources: Record<ResourceKey, number>;
+  lifetime: Record<ResourceKey, number>;
+  probes: number;
+  buildQueue: BuildQueue;
+  bodies: Record<string, BodyState>;
+  upgrades: Record<UpgradeId, true | undefined>;
+  research: Record<string, true>;
+  mutations: MutationId[];
+  shards: number;
+  activeModifiers: ActiveModifier[];
+}
+
 // --- Derived math -----------------------------------------------------------
 
 export interface Multipliers {
