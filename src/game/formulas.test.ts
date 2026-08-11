@@ -16,33 +16,8 @@ import {
   travelMs,
   volatileCap,
 } from './formulas';
-import { SAVE_VERSION, type BodyDef, type SaveShape } from './types';
-
-function makeSave(overrides: Partial<SaveShape> = {}): SaveShape {
-  return {
-    version: SAVE_VERSION,
-    seed: 1,
-    run: 0,
-    resources: { minerals: 0, volatiles: 0, data: 0 },
-    lifetime: { minerals: 0, volatiles: 0, data: 0 },
-    probes: 2,
-    buildQueue: { count: 0, etaMs: 0 },
-    refineQueue: { pending: 0, etaMs: 0 },
-    volatileCap: 5000,
-    bodies: {},
-    upgrades: {} as SaveShape['upgrades'],
-    research: {},
-    mutations: [],
-    shards: 0,
-    activeModifiers: [],
-    nextEventAt: 0,
-    eventLog: [],
-    stats: { manualClicks: 0, probesBuilt: 0, diasporas: 0, startedAt: 0, probesLost: 0 },
-    lastTick: 0,
-    lastSave: 0,
-    ...overrides,
-  };
-}
+import { makeSave, makeSnapshot } from '../test/saveFactory';
+import type { BodyDef, GameSnapshot } from './types';
 
 describe('formulas', () => {
   it('computes exponential probe cost with discount', () => {
@@ -99,7 +74,7 @@ describe('formulas', () => {
 
   it('folds upgrades, research, mutations, shards, and events into multipliers', () => {
     const save = makeSave({
-      upgrades: { probeChassis: true } as SaveShape['upgrades'],
+      upgrades: { probeChassis: true } as GameSnapshot['upgrades'],
       research: { 'met.refined': true, 'auto.coordination': true },
       mutations: ['mineralOverdrive', 'cheapReplication'],
       shards: 4,
@@ -113,6 +88,30 @@ describe('formulas', () => {
     expect(mult.global).toBeCloseTo(1.25, 6);
     expect(mult.shardMult).toBeCloseTo(Math.pow(1.5, 4), 6);
     expect(mult.probeCostDiscount).toBeCloseTo(0.15, 6);
+  });
+
+  it('math layer accepts a narrow GameSnapshot (no SaveShape fields)', () => {
+    // Regression net for issue #5: computeMultipliers / diasporaPreview /
+    // currentRates must take the structurally narrower GameSnapshot, not
+    // SaveShape. Building a snapshot without version/lastTick/refineQueue/
+    // volatileCap/stats should type-check and run the math without errors.
+    const snap = makeSnapshot({
+      shards: 2,
+      upgrades: { probeChassis: true } as GameSnapshot['upgrades'],
+      mutations: ['mineralOverdrive'],
+      activeModifiers: [
+        { id: 'solarFlare', kind: 'travelSpeed', value: 1.4, expiresAt: 0 },
+      ],
+    });
+
+    const mult = computeMultipliers(snap);
+    expect(mult.shardMult).toBeCloseTo(Math.pow(1.5, 2), 6);
+    expect(mult.travelSpeed).toBeCloseTo(1.4, 6);
+    expect(mult.extraction.minerals).toBeCloseTo(1.5 * 1.2, 6);
+
+    const preview = diasporaPreview(snap);
+    expect(preview.totalShards).toBe(2); // lifetime = 0, no gain
+    expect(preview.ready).toBe(false);
   });
 
   it('previews diaspora shards and multiplier', () => {
